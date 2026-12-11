@@ -209,6 +209,21 @@ else
   step "termux-setup-storage" termux-setup-storage || true
 fi
 step "termux-wake-lock" termux-wake-lock || true
+# The PocketCode launcher app starts the IDE by asking Termux to run "pocketcode start".
+# Termux only accepts that when this setting is on, and only from apps you have granted the
+# "Run commands in Termux environment" permission.
+allow_external_apps() {
+  local f="$HOME/.termux/termux.properties"
+  mkdir -p "$HOME/.termux"
+  touch "$f"
+  if grep -qE '^[[:space:]]*allow-external-apps[[:space:]]*=[[:space:]]*true' "$f"; then
+    return 0
+  fi
+  sed -i -E '/^[[:space:]]*#?[[:space:]]*allow-external-apps[[:space:]]*=/d' "$f"
+  printf '\n# PocketCode launcher app: lets apps you grant the Termux run-command permission start commands.\nallow-external-apps = true\n' >>"$f"
+  termux-reload-settings || true
+}
+step "allow-external-apps (for the PocketCode launcher app)" allow_external_apps || true
 
 echo
 echo "== Summary =="
@@ -235,6 +250,7 @@ Next:
   1. pocketcode doctor
   2. pocketcode start
   3. Open http://127.0.0.1:8080 in Chrome, then menu -> Add to Home screen
+     Or install the PocketCode launcher app (see the README): one tap starts and opens the IDE.
 
 Keyboard: the key row at the bottom of the IDE covers Tab, Esc, arrows and symbols.
 For real Ctrl shortcuts (Ctrl+S, Ctrl+P, Ctrl+/), install the "Unexpected Keyboard"

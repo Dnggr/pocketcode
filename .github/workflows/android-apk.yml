@@ -1,0 +1,60 @@
+name: Android launcher APK
+
+# Builds android/ into an installable APK and publishes it as the "apk-latest" pre-release,
+# so it can be downloaded straight to a phone.
+
+on:
+  push:
+    paths:
+      - "android/**"
+      - ".github/workflows/android-apk.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: android-apk
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.9"
+
+      - name: Build debug APK
+        working-directory: android
+        run: gradle --no-daemon assembleDebug
+
+      - name: Collect APK
+        run: |
+          cp android/app/build/outputs/apk/debug/app-debug.apk pocketcode-launcher.apk
+          ls -l pocketcode-launcher.apk
+          sha256sum pocketcode-launcher.apk
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pocketcode-launcher
+          path: pocketcode-launcher.apk
+
+      - name: Publish as the apk-latest pre-release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release delete apk-latest --yes --cleanup-tag --repo "$GITHUB_REPOSITORY" || true
+          gh release create apk-latest pocketcode-launcher.apk \
+            --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" \
+            --prerelease \
+            --title "PocketCode launcher (latest build)" \
+            --notes "Built from $GITHUB_SHA (run $GITHUB_RUN_NUMBER). Debug-signed test build. Needs Termux with PocketCode installed. If Android refuses to install it over an older PocketCode build, uninstall the old one first; your code lives in Termux and is not affected."

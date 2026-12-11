@@ -4,14 +4,15 @@ A pre-configured, VS Code-style IDE for **practising coding fundamentals** that 
 
 It is not a new editor. It packages [code-server](https://github.com/coder/code-server) (the open-source VS Code core served to a browser) with the runtimes, extensions, settings, an on-screen key row, and AI tab autocomplete already set up.
 
-> **Status:** M1, M2 and M4 built and tested. M3 written, **waiting for the on-phone checklist**. M5 and M6 not started. This README is the build spec. Section 12 tells the coding agent what to build and in what order.
+> **Status:** M1 to M4 built. M3 confirmed working on a real phone. Launcher APK written, **waiting for an on-phone test**. M5 and M6 not started. This README is the build spec. Section 12 tells the coding agent what to build and in what order.
 >
 > | Milestone | State | Verified | Not verified |
 > |---|---|---|---|
 > | **M1** Linux installer, CLI, config | Done | Ubuntu 24.04 container: `install-linux.sh` exits 0 on a first and a repeat run; all 16 extension IDs exist on Open VSX and install; `pocketcode doctor` all PASS; `start` / `status` / `stop` work and `stop` leaves no process behind. | A truly fresh machine: Node.js, PostgreSQL and Redis were preinstalled in the test container, so the NodeSource step never ran. The unpinned `code-server.dev/install.sh` call (the test network blocks its "latest release" lookup, so code-server 4.150.0 was installed with the same script and an explicit version). `pocketcode update`. Non-root runs with `sudo`. WSL2. |
-> | **M2** `pocketcode-keys` | Done | Headless Chromium at 412 px wide against code-server 4.150.0: 35 checks covering every button in section 8 in both modes, page cycling, mode toggle, and the enable setting. Widest page (terminal) ends at 354 px. | Real touch input and the on-screen keyboard staying open after a tap (phone only). `✓` accepting a real AI suggestion (needs M6). Screens narrower than about 360 px. |
-> | **M3** Termux installer + shim | Written | `bash -n`, shellcheck, the shim under Node, the settings merge, and the key row build with `--omit=optional`. | Everything on a real phone. Nothing in `install-termux.sh` has run on Android. |
+> | **M2** `pocketcode-keys` | Done | Headless Chromium at 412 px wide against code-server 4.150.0: 35 checks covering every button in section 8 in both modes, page cycling, mode toggle, and the enable setting. Widest page (terminal) ends at 354 px. | Real touch input and the on-screen keyboard staying open after a tap (phone only). `✓` was checked against a test extension's suggestion, not against Continue (needs M6). `⇥` accepting an item from the IntelliSense list. Screens narrower than about 360 px. |
+> | **M3** Termux installer + shim | Done | Run on a real phone (Android, arm64, Termux from F-Droid): packages, code-server, all extensions and the key row build installed after three fixes found there (code-server's bundled Node not linking, the packaging tool's install script and its secret scan failing on Android). The owner reported it works. | The full on-phone checklist (key row fit, keyboard staying open after a tap, `▶` running `hello.py`, stop/start) has not been reported item by item. The lite default and `pocketcode add` / `remove` have only run on Linux. |
 > | **M4** samples + troubleshooting | Done (started early, on request, while M3 is on the phone) | On Ubuntu 24.04, following only each file's comments: `hello.py`; `practice.sql` on SQLite (twice) and on PostgreSQL 16; `redis_basics.py` with and without Redis running; `tinydb_basics.py` (twice); Live Server serves `tailwind/index.html`. | Tailwind styling in a browser (the test network blocks the CDN). The Convex guide past the first `npm create convex` prompt (needs a Convex login). Every sample on Android. Troubleshooting entries for Android, Windows, Atlas and Ollama are written from documentation, not reproduced. |
+> | **Launcher APK** | Written, **not run on any device** | The Java type-checks against the Android 14 framework classes. The Termux settings step is idempotent. | Everything on a phone: install, the Termux permission prompt, starting the IDE through Termux, keyboard resizing, links opening in the browser. |
 >
 > Section 10 has settings beyond the original spec, added on request:
 > - Workspace trust off (no trust prompt, no "Restricted Mode" badge crowding the key row); Chat side panel hidden.
@@ -38,7 +39,22 @@ pocketcode doctor
 pocketcode start
 ```
 
-4. Open `http://127.0.0.1:8080` in Chrome, then menu → **Add to Home screen**.
+4. Open `http://127.0.0.1:8080` in Chrome, then menu → **Add to Home screen**. Or use the launcher app below.
+
+### Optional: the PocketCode launcher app (APK)
+
+A small app that gives PocketCode its own icon. Tap it and it asks Termux to start the IDE, then shows the IDE full screen. Output from your programs appears in the IDE's terminal inside the app. Web pages you build (Live Server previews) and outside links open in your phone's browser.
+
+It does **not** replace Termux: Android does not allow an app to run downloaded programs such as Python or Node from its own storage, so the IDE keeps running inside Termux.
+
+1. Finish the Termux install above first (the installer turns on the Termux setting the app needs).
+2. Download: **<https://github.com/dnggr/pocketcode/releases/download/apk-latest/pocketcode-launcher.apk>**
+3. Open the file and install it. On first start, allow "Run commands in Termux environment".
+
+Notes:
+- It is a debug-signed test build. If Android refuses to install a newer build over an older one, uninstall the old PocketCode app first. Your code lives in Termux and is not affected.
+- Security: the installer sets `allow-external-apps = true` in `~/.termux/termux.properties`. With it, an app can run commands in Termux, but only after you grant that app the Termux run-command permission. Do not grant it to apps you do not trust.
+- Source: `android/`. Built by `.github/workflows/android-apk.yml`.
 
 The installer is still on the `claude/trusting-thompson-jlv1if` branch and has not been run on a real phone yet. Once it is merged, drop `-b claude/trusting-thompson-jlv1if` from the clone command.
 
@@ -73,7 +89,7 @@ The installer is still on the `claude/trusting-thompson-jlv1if` branch and has n
 - iOS as a host.
 - Writing an editor from scratch.
 - Microsoft's extension marketplace, and the "VS Code" name or logo.
-- A single self-contained APK (see section 11).
+- A single self-contained APK with Linux inside (see section 11). The optional launcher APK still needs Termux.
 
 ---
 
@@ -185,7 +201,10 @@ pocketcode/
 │  ├─ tsconfig.json
 │  └─ src/extension.ts
 ├─ bin/
-│  └─ pocketcode               # start | stop | status | update | doctor
+│  └─ pocketcode               # start | stop | status | update | doctor | add | remove
+├─ android/                    # launcher app: starts the IDE through Termux, shows it in a WebView
+├─ .github/workflows/
+│  └─ android-apk.yml          # builds the launcher APK and publishes the apk-latest pre-release
 ├─ samples/                    # one runnable starter per language
 │  ├─ python/hello.py
 │  ├─ sql/practice.sql
@@ -453,7 +472,8 @@ Skip the config. Tab still completes from IntelliSense (BasedPyright, TypeScript
 | **M4** | `samples/` + `docs/troubleshooting.md` | Each sample runs by following only its own comments |
 | **M5** | `install-windows.ps1` | Fresh Windows 11: script, reboot if asked, re-run, IDE opens |
 | **M6** | Continue config + docs | Grey suggestion appears in `hello.py` with Option A; Tab accepts it |
-| **Later** | Android launcher APK (starts Termux server, opens the PWA); Tauri desktop window | Not part of v1 |
+| **Launcher APK** (pulled forward on request) | `android/` + `.github/workflows/android-apk.yml` | Tap the icon on a phone with PocketCode installed in Termux: the IDE starts and opens full screen |
+| **Later** | Tauri desktop window | Not part of v1 |
 
 A single APK with Linux bundled inside is deliberately excluded: Android blocks apps from running downloaded binaries, which is why Termux itself is distributed outside the normal Play Store rules.
 
