@@ -210,10 +210,13 @@ export function activate(context: vscode.ExtensionContext): void {
       // Focus is put on the current mode's target first, so the toggle is predictable:
       // from the editor it shows and focuses the terminal, from the terminal it hides it.
       // Showing or hiding the panel fires no event, so switch the key row here.
+      // Decide the target first: creating the first terminal fires onDidChangeActiveTerminal,
+      // which already switches the mode while the toggle is still running.
+      const next: Mode = mode === "editor" ? "terminal" : "editor";
       await closeSideBars();
       await refocus();
       await tryCommand("workbench.action.terminal.toggleTerminal");
-      setMode(mode === "editor" ? "terminal" : "editor");
+      setMode(next);
       if (mode === "editor") {
         await refocus();
       }
