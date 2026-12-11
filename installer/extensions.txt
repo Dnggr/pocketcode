@@ -1,0 +1,16 @@
+ms-python.python
+ms-python.debugpy
+detachhead.basedpyright
+charliermarsh.ruff
+mtxr.sqltools
+mtxr.sqltools-driver-sqlite
+mtxr.sqltools-driver-pg
+cweijan.vscode-database-client2
+mongodb.mongodb-vscode
+bradlc.vscode-tailwindcss
+ritwickdey.LiveServer
+esbenp.prettier-vscode
+usernamehw.errorlens
+christian-kohler.path-intellisense
+mikestead.dotenv
+Continue.continue

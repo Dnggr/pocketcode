@@ -1,0 +1,22 @@
+{
+  "workbench.activityBar.location": "bottom",
+  "workbench.editor.showTabs": "single",
+  "workbench.startupEditor": "none",
+  "workbench.colorTheme": "Default Dark Modern",
+  "breadcrumbs.enabled": false,
+  "editor.minimap.enabled": false,
+  "editor.wordWrap": "on",
+  "editor.fontSize": 14,
+  "editor.glyphMargin": false,
+  "editor.folding": false,
+  "editor.inlineSuggest.enabled": true,
+  "editor.tabCompletion": "on",
+  "editor.formatOnSave": true,
+  "editor.defaultFormatter": "esbenp.prettier-vscode",
+  "[python]": { "editor.defaultFormatter": "charliermarsh.ruff" },
+  "terminal.integrated.fontSize": 13,
+  "files.autoSave": "afterDelay",
+  "python.terminal.activateEnvironment": true,
+  "telemetry.telemetryLevel": "off",
+  "pocketcode.keys.enabled": true
+}

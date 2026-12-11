@@ -1,0 +1,282 @@
+#!/usr/bin/env bash
+# pocketcode: start | stop | status | update | doctor
+set -euo pipefail
+
+export PATH="$HOME/.local/bin:$PATH"
+
+IS_TERMUX=0
+if [ -n "${TERMUX_VERSION:-}" ] || [ -d /data/data/com.termux/files/usr ]; then
+  IS_TERMUX=1
+fi
+
+if [ "$IS_TERMUX" -eq 1 ]; then
+  SHARE="${PREFIX:-/data/data/com.termux/files/usr}/share/pocketcode"
+else
+  SHARE="$HOME/.local/share/pocketcode"
+fi
+RUN_DIR="$HOME/.local/state/pocketcode"
+PID_FILE="$RUN_DIR/code-server.pid"
+LOG_FILE="$RUN_DIR/code-server.log"
+CS_CONFIG="$HOME/.config/code-server/config.yaml"
+CS_USER_DIR="$HOME/.local/share/code-server/User"
+EXT_LIST="$SHARE/extensions.txt"
+SHIM="$SHARE/android-as-linux.js"
+KEYS_ID="pocketcode.pocketcode-keys"
+
+# code-server, with the platform shim on Android so extensions install and load.
+cs() {
+  if [ "$IS_TERMUX" -eq 1 ] && [ -f "$SHIM" ]; then
+    NODE_OPTIONS="--require $SHIM${NODE_OPTIONS:+ $NODE_OPTIONS}" code-server "$@"
+  else
+    code-server "$@"
+  fi
+}
+
+bind_addr() {
+  local addr=""
+  if [ -f "$CS_CONFIG" ]; then
+    addr=$(sed -n 's/^bind-addr:[[:space:]]*//p' "$CS_CONFIG" | head -n 1)
+  fi
+  echo "${addr:-127.0.0.1:8080}"
+}
+
+url() { echo "http://$(bind_addr)"; }
+
+is_running() {
+  [ -f "$PID_FILE" ] || return 1
+  local pid
+  pid=$(cat "$PID_FILE" 2>/dev/null || true)
+  [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null
+}
+
+is_healthy() { curl -fsS -m 2 -o /dev/null "$(url)/healthz" 2>/dev/null; }
+
+need_code_server() {
+  if ! command -v code-server >/dev/null 2>&1; then
+    echo "[FAIL] code-server is not installed. Run the PocketCode installer first."
+    exit 1
+  fi
+}
+
+ext_ids() {
+  [ -f "$EXT_LIST" ] || return 0
+  grep -v '^[[:space:]]*\(#\|$\)' "$EXT_LIST" | tr -d '\r' | sed 's/[[:space:]]*$//'
+}
+
+cmd_start() {
+  need_code_server
+  if is_running; then
+    echo "[ OK ] PocketCode is already running: $(url)"
+    return 0
+  fi
+  mkdir -p "$RUN_DIR"
+  if [ "$IS_TERMUX" -eq 1 ] && command -v termux-wake-lock >/dev/null 2>&1; then
+    termux-wake-lock || true
+  fi
+  cs >"$LOG_FILE" 2>&1 &
+  echo $! >"$PID_FILE"
+  local i
+  for i in $(seq 1 60); do
+    if is_healthy; then
+      echo "[ OK ] PocketCode started. Open: $(url)"
+      return 0
+    fi
+    if ! is_running; then
+      break
+    fi
+    sleep 1
+  done
+  if is_running; then
+    echo "[FAIL] code-server started but is not answering at $(url). Log: $LOG_FILE"
+  else
+    rm -f "$PID_FILE"
+    echo "[FAIL] code-server exited. Last log lines ($LOG_FILE):"
+    tail -n 15 "$LOG_FILE" 2>/dev/null || true
+  fi
+  return 1
+}
+
+cmd_stop() {
+  if ! is_running; then
+    rm -f "$PID_FILE"
+    echo "[ OK ] PocketCode is not running."
+    return 0
+  fi
+  local pid i
+  pid=$(cat "$PID_FILE")
+  kill "$pid" 2>/dev/null || true
+  for i in $(seq 1 10); do
+    kill -0 "$pid" 2>/dev/null || break
+    sleep 1
+  done
+  if kill -0 "$pid" 2>/dev/null; then
+    kill -9 "$pid" 2>/dev/null || true
+  fi
+  rm -f "$PID_FILE"
+  if [ "$IS_TERMUX" -eq 1 ] && command -v termux-wake-unlock >/dev/null 2>&1; then
+    termux-wake-unlock || true
+  fi
+  echo "[ OK ] PocketCode stopped."
+}
+
+cmd_status() {
+  local version="not installed"
+  if command -v code-server >/dev/null 2>&1; then
+    version=$(code-server --version 2>/dev/null | head -n 1 || echo unknown)
+  fi
+  if is_running; then
+    echo "Status:  running (pid $(cat "$PID_FILE"))"
+  else
+    echo "Status:  stopped"
+  fi
+  echo "Address: $(bind_addr)"
+  echo "URL:     $(url)"
+  echo "Version: code-server $version"
+}
+
+cmd_update() {
+  need_code_server
+  local was_running=0 failed=0 id
+  if is_running; then
+    was_running=1
+    cmd_stop
+  fi
+  echo "Updating code-server..."
+  if [ "$IS_TERMUX" -eq 1 ]; then
+    if pkg install -y code-server; then echo "[ OK ] code-server"; else echo "[FAIL] code-server"; failed=1; fi
+  else
+    if curl -fsSL https://code-server.dev/install.sh | sh; then echo "[ OK ] code-server"; else echo "[FAIL] code-server"; failed=1; fi
+  fi
+  echo "Reinstalling extensions..."
+  while IFS= read -r id; do
+    if cs --install-extension "$id" --force >/dev/null 2>&1; then
+      echo "[ OK ] $id"
+    else
+      echo "[FAIL] $id"
+      failed=1
+    fi
+  done < <(ext_ids)
+  if [ -f "$SHARE/pocketcode-keys.vsix" ]; then
+    if cs --install-extension "$SHARE/pocketcode-keys.vsix" --force >/dev/null 2>&1; then
+      echo "[ OK ] $KEYS_ID"
+    else
+      echo "[FAIL] $KEYS_ID"
+      failed=1
+    fi
+  fi
+  if [ "$was_running" -eq 1 ]; then
+    cmd_start || failed=1
+  fi
+  return "$failed"
+}
+
+DOCTOR_FAILS=0
+check() { # check "name" "fix" command...
+  local name=$1 fix=$2
+  shift 2
+  if "$@" >/dev/null 2>&1; then
+    echo "[PASS] $name"
+  else
+    echo "[FAIL] $name"
+    echo "       fix: $fix"
+    DOCTOR_FAILS=$((DOCTOR_FAILS + 1))
+  fi
+}
+
+has() { command -v "$1" >/dev/null 2>&1; }
+pymod() { python3 -c "import $1"; }
+bound_local() { case "$(bind_addr)" in 127.0.0.1:* | localhost:*) return 0 ;; *) return 1 ;; esac; }
+node_ok() { [ "$(node -p 'process.versions.node.split(".")[0]')" -ge 20 ]; }
+
+cmd_doctor() {
+  local pkg_fix pip_fix rerun installed id lower
+  if [ "$IS_TERMUX" -eq 1 ]; then
+    pkg_fix="pkg install -y"
+    pip_fix="pip install"
+    rerun="re-run installer/install-termux.sh"
+  else
+    pkg_fix="sudo apt install -y"
+    pip_fix="python3 -m pip install --user --break-system-packages"
+    rerun="re-run installer/install-linux.sh"
+  fi
+
+  echo "== Runtimes =="
+  check "code-server" "$rerun" has code-server
+  if [ "$IS_TERMUX" -eq 1 ]; then
+    check "python" "$pkg_fix python" has python3
+    check "node (20+)" "$pkg_fix nodejs-lts" node_ok
+    check "sqlite3" "$pkg_fix sqlite" has sqlite3
+    check "redis-server" "$pkg_fix redis" has redis-server
+    check "ruff" "$pkg_fix ruff" has ruff
+  else
+    check "python3" "$pkg_fix python3 python3-pip python3-venv" has python3
+    check "node (20+)" "install Node.js LTS (NodeSource or nvm), then $rerun" node_ok
+    check "sqlite3" "$pkg_fix sqlite3" has sqlite3
+    check "redis-server" "$pkg_fix redis-server" has redis-server
+    check "ruff" "$pip_fix ruff" has ruff
+  fi
+  check "npm" "reinstall Node.js LTS" has npm
+  check "pip" "$rerun" python3 -m pip --version
+  check "postgresql (psql)" "$pkg_fix postgresql" has psql
+  check "git" "$pkg_fix git" has git
+  check "ripgrep (rg)" "$pkg_fix ripgrep" has rg
+  check "curl" "$pkg_fix curl" has curl
+  check "python module: redis" "$pip_fix redis" pymod redis
+  check "python module: tinydb" "$pip_fix tinydb" pymod tinydb
+  check "python module: pymongo" "$pip_fix pymongo" pymod pymongo
+
+  echo "== Config =="
+  check "settings.json" "$rerun" test -f "$CS_USER_DIR/settings.json"
+  check "keybindings.json" "$rerun" test -f "$CS_USER_DIR/keybindings.json"
+  check "code-server config" "$rerun" test -f "$CS_CONFIG"
+  check "bound to localhost only ($(bind_addr))" "set 'bind-addr: 127.0.0.1:8080' in $CS_CONFIG" bound_local
+  check "extension list ($EXT_LIST)" "$rerun" test -f "$EXT_LIST"
+  if [ "$IS_TERMUX" -eq 1 ]; then
+    check "android-as-linux.js shim" "$rerun" test -f "$SHIM"
+  fi
+
+  echo "== Extensions =="
+  installed=""
+  if has code-server; then
+    installed=$(cs --list-extensions 2>/dev/null | tr '[:upper:]' '[:lower:]' || true)
+  fi
+  while IFS= read -r id; do
+    lower=$(echo "$id" | tr '[:upper:]' '[:lower:]')
+    check "$id" "code-server --install-extension $id   (on Android: pocketcode update)" \
+      grep -qxF "$lower" <<<"$installed"
+  done < <(ext_ids)
+  check "$KEYS_ID (key row)" "$rerun" grep -qxF "$KEYS_ID" <<<"$installed"
+
+  echo
+  if [ "$DOCTOR_FAILS" -eq 0 ]; then
+    echo "All checks passed."
+  else
+    echo "$DOCTOR_FAILS check(s) failed."
+    return 1
+  fi
+}
+
+usage() {
+  cat <<USAGE
+Usage: pocketcode <command>
+
+  start    Start the IDE in the background and print the URL
+  stop     Stop it
+  status   Running or not, address, version
+  update   Update code-server and reinstall extensions
+  doctor   Check every runtime and extension (PASS/FAIL with the fix)
+USAGE
+}
+
+case "${1:-}" in
+  start) cmd_start ;;
+  stop) cmd_stop ;;
+  status) cmd_status ;;
+  update) cmd_update ;;
+  doctor) cmd_doctor ;;
+  -h | --help | help) usage ;;
+  *)
+    usage
+    exit 1
+    ;;
+esac
