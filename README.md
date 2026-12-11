@@ -56,7 +56,7 @@ Notes:
 - Security: the installer sets `allow-external-apps = true` in `~/.termux/termux.properties`. With it, an app can run commands in Termux, but only after you grant that app the Termux run-command permission. Do not grant it to apps you do not trust.
 - Source: `android/`. Built by `.github/workflows/android-apk.yml`.
 
-The installer is still on the `claude/trusting-thompson-jlv1if` branch and has not been run on a real phone yet. Once it is merged, drop `-b claude/trusting-thompson-jlv1if` from the clone command.
+The installer is still on the `claude/trusting-thompson-jlv1if` branch. It has been run on one real phone (Android, arm64); the launcher app has not been tested on a device yet. Once the branch is merged, drop `-b claude/trusting-thompson-jlv1if` from the clone command.
 
 ---
 
