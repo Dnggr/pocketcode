@@ -114,7 +114,12 @@ function symbolsPage(): Button[] {
 export function activate(context: vscode.ExtensionContext): void {
   const state = context.workspaceState;
   let page = clampPage(state.get<number>("pocketcode.keys.page", 1));
-  let mode: Mode = state.get<Mode>("pocketcode.keys.mode", "editor") === "terminal" ? "terminal" : "editor";
+  // Always start on the editor keys. After a reload the IDE restores old terminals in the
+  // background while the editor has focus; those restore events must not switch the row
+  // (see onDidChangeActiveTerminal below).
+  let mode: Mode = "editor";
+  const startedAt = Date.now();
+  const STARTUP_MS = 10000;
   let items: vscode.StatusBarItem[] = [];
   let visible: Button[] = [];
 
@@ -175,7 +180,6 @@ export function activate(context: vscode.ExtensionContext): void {
       return;
     }
     mode = next;
-    void state.update("pocketcode.keys.mode", mode);
     render();
   }
 
@@ -195,8 +199,17 @@ export function activate(context: vscode.ExtensionContext): void {
     }
   }
 
-  async function press(index: number): Promise<void> {
+  // Taps are handled one at a time, in order: a key is several round trips to the IDE, and two
+  // quick taps would otherwise interleave. The button is looked up when the tap arrives, so a
+  // re-render in between cannot turn it into a different key.
+  let queue: Promise<void> = Promise.resolve();
+  function enqueue(index: number): Promise<void> {
     const button = visible[index];
+    queue = queue.then(() => press(button)).catch(() => undefined);
+    return queue;
+  }
+
+  async function press(button: Button | undefined): Promise<void> {
     if (!button) {
       return;
     }
@@ -228,16 +241,22 @@ export function activate(context: vscode.ExtensionContext): void {
   }
 
   context.subscriptions.push(
-    vscode.commands.registerCommand(PRESS_COMMAND, (index: number) => press(index)),
+    vscode.commands.registerCommand(PRESS_COMMAND, (index: number) => enqueue(index)),
     vscode.commands.registerCommand("pocketcode.keys.nextPage", () => setPage((page % PAGE_COUNT) + 1)),
     vscode.commands.registerCommand("pocketcode.keys.toggleMode", () =>
       setMode(mode === "editor" ? "terminal" : "editor"),
     ),
     vscode.window.onDidChangeActiveTerminal((terminal) => {
+      if (terminal && Date.now() - startedAt < STARTUP_MS && vscode.window.activeTextEditor) {
+        return; // a terminal being restored after a reload, not the user opening one
+      }
       if (terminal) {
         setMode("terminal");
         // Closing a side bar hands focus to the editor; give it back to the terminal.
         void closeSideBars().then(() => (phoneLayout() && mode === "terminal" ? refocus() : undefined));
+      } else {
+        // The last terminal was closed (exit, ^D): terminal keys would only open a new one.
+        setMode("editor");
       }
     }),
     vscode.window.onDidChangeActiveTextEditor((editor) => {

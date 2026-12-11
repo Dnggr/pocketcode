@@ -62,11 +62,23 @@ bind_addr() {
 
 url() { echo "http://$(bind_addr)"; }
 
+# True only when the saved process ID is alive AND still belongs to PocketCode. The PID file
+# survives a reboot, after which the same number can belong to any other program.
 is_running() {
   [ -f "$PID_FILE" ] || return 1
-  local pid
+  local pid cmdline
   pid=$(cat "$PID_FILE" 2>/dev/null || true)
-  [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null
+  case "$pid" in '' | *[!0-9]*) return 1 ;; esac
+  [ "$pid" != "$$" ] || return 1
+  kill -0 "$pid" 2>/dev/null || return 1
+  if [ -r "/proc/$pid/cmdline" ]; then
+    cmdline=$(tr '\0' ' ' <"/proc/$pid/cmdline" 2>/dev/null || true)
+    case "$cmdline" in
+      *code-server* | *pocketcode*) return 0 ;;
+      *) return 1 ;;
+    esac
+  fi
+  return 0
 }
 
 is_healthy() { curl -fsS -m 2 -o /dev/null "$(url)/healthz" 2>/dev/null; }
@@ -115,20 +127,25 @@ tree_pids() {
 cmd_start() {
   need_code_server
   if is_running; then
-    echo "[ OK ] PocketCode is already running: $(url)"
-    return 0
+    if is_healthy; then
+      echo "[ OK ] PocketCode is already running: $(url)"
+      return 0
+    fi
+    # Started a moment ago (for example by the launcher app) and still loading: wait for it below.
+  else
+    rm -f "$PID_FILE"
+    if is_healthy; then
+      echo "[FAIL] Something else is already answering at $(url) (not started by 'pocketcode start')."
+      echo "       fix: stop that process (for example: pkill -f code-server), then run 'pocketcode start'"
+      return 1
+    fi
+    mkdir -p "$RUN_DIR"
+    if [ "$IS_TERMUX" -eq 1 ] && command -v termux-wake-lock >/dev/null 2>&1; then
+      termux-wake-lock || true
+    fi
+    cs >"$LOG_FILE" 2>&1 &
+    echo $! >"$PID_FILE"
   fi
-  if is_healthy; then
-    echo "[FAIL] Something else is already answering at $(url) (not started by 'pocketcode start')."
-    echo "       fix: stop that process (for example: pkill -f code-server), then run 'pocketcode start'"
-    return 1
-  fi
-  mkdir -p "$RUN_DIR"
-  if [ "$IS_TERMUX" -eq 1 ] && command -v termux-wake-lock >/dev/null 2>&1; then
-    termux-wake-lock || true
-  fi
-  cs >"$LOG_FILE" 2>&1 &
-  echo $! >"$PID_FILE"
   local i
   for i in $(seq 1 60); do
     if is_healthy; then

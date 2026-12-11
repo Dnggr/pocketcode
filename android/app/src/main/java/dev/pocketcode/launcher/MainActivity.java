@@ -65,6 +65,7 @@ public class MainActivity extends Activity {
     private final Handler main = new Handler(Looper.getMainLooper());
     private final ExecutorService io = Executors.newSingleThreadExecutor();
 
+    private FrameLayout root;
     private WebView web;
     private LinearLayout statusView;
     private ProgressBar spinner;
@@ -73,7 +74,6 @@ public class MainActivity extends Activity {
     private Button termuxButton;
 
     private boolean ideShown;
-    private boolean askedPermission;
     /** Bumped whenever a new start attempt begins, so older polling loops stop. */
     private int attempt;
     private ValueCallback<Uri[]> fileCallback;
@@ -111,6 +111,15 @@ public class MainActivity extends Activity {
     }
 
     @Override
+    public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        // Android only allows clipboard reads while this window has focus.
+        if (hasFocus && clipboardBridge != null) {
+            clipboardBridge.invalidate();
+        }
+    }
+
+    @Override
     protected void onDestroy() {
         attempt++;
         io.shutdownNow();
@@ -129,16 +138,11 @@ public class MainActivity extends Activity {
     // ---------------------------------------------------------------- layout
 
     private void buildLayout() {
-        FrameLayout root = new FrameLayout(this);
+        root = new FrameLayout(this);
         root.setBackgroundColor(getColor(R.color.background));
         root.setFitsSystemWindows(true);
 
-        web = new WebView(this);
-        web.setBackgroundColor(getColor(R.color.background));
-        web.setVisibility(View.INVISIBLE);
-        configureWebView();
-        root.addView(web, new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        addWebView();
 
         int pad = dp(24);
         statusView = new LinearLayout(this);
@@ -169,6 +173,16 @@ public class MainActivity extends Activity {
         root.addView(statusView, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         setContentView(root);
+    }
+
+    /** Create the WebView and put it behind the status screen. */
+    private void addWebView() {
+        web = new WebView(this);
+        web.setBackgroundColor(getColor(R.color.background));
+        web.setVisibility(View.INVISIBLE);
+        configureWebView();
+        root.addView(web, 0, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
     }
 
     private LinearLayout.LayoutParams wrap() {
@@ -234,12 +248,9 @@ public class MainActivity extends Activity {
             return;
         }
         if (checkSelfPermission(TERMUX_PERMISSION) != PackageManager.PERMISSION_GRANTED) {
-            if (askedPermission) {
-                showProblem(R.string.no_permission, false);
-            } else {
-                askedPermission = true;
-                requestPermissions(new String[] {TERMUX_PERMISSION}, REQUEST_PERMISSION);
-            }
+            // The answer arrives in onRequestPermissionsResult. A refusal ends there, so
+            // "Try again" asks again instead of repeating the same message.
+            requestPermissions(new String[] {TERMUX_PERMISSION}, REQUEST_PERMISSION);
             return;
         }
         if (!sendStartCommand()) {
@@ -256,7 +267,6 @@ public class MainActivity extends Activity {
             return;
         }
         if (results.length > 0 && results[0] == PackageManager.PERMISSION_GRANTED) {
-            askedPermission = false;
             start();
         } else {
             showProblem(R.string.no_permission, false);
@@ -316,7 +326,7 @@ public class MainActivity extends Activity {
     private boolean isHealthy() {
         HttpURLConnection connection = null;
         try {
-            connection = (HttpURLConnection) new URL(HEALTH_URL).openConnection();
+            connection = (HttpURLConnection) new URL(HEALTH_URL).openConnection(java.net.Proxy.NO_PROXY);
             connection.setConnectTimeout(1500);
             connection.setReadTimeout(1500);
             connection.setUseCaches(false);
@@ -359,7 +369,9 @@ public class MainActivity extends Activity {
 
         // Only the IDE on this device is ever loaded in this WebView (see isIde), so the bridge
         // is not reachable by outside web pages.
-        clipboardBridge = new ClipboardBridge((ClipboardManager) getSystemService(CLIPBOARD_SERVICE));
+        if (clipboardBridge == null) {
+            clipboardBridge = new ClipboardBridge((ClipboardManager) getSystemService(CLIPBOARD_SERVICE));
+        }
         web.addJavascriptInterface(clipboardBridge, "PocketCodeClipboard");
 
         web.setWebViewClient(new WebViewClient() {
@@ -391,6 +403,21 @@ public class MainActivity extends Activity {
                     start();
                 }
             }
+
+            @Override
+            public boolean onRenderProcessGone(WebView view, android.webkit.RenderProcessGoneDetail detail) {
+                // Android reclaimed the page's memory (common on low-RAM phones) or the page crashed.
+                // Unhandled, this closes the whole app. Replace the dead WebView and load the IDE again.
+                if (view == web) {
+                    root.removeView(web);
+                    web.destroy();
+                    addWebView();
+                    start();
+                } else {
+                    view.destroy();
+                }
+                return true;
+            }
         });
 
         web.setWebChromeClient(new WebChromeClient() {
@@ -407,7 +434,8 @@ public class MainActivity extends Activity {
                         } else {
                             openInBrowser(uri);
                         }
-                        v.destroy();
+                        // Not from inside its own callback: that crashes some WebView versions.
+                        main.post(v::destroy);
                         return true;
                     }
                 });
@@ -434,7 +462,12 @@ public class MainActivity extends Activity {
         });
 
         // Downloads (for example "Download..." in the Explorer) are handled by the browser.
-        web.setDownloadListener((url, userAgent, disposition, mimeType, length) -> openInBrowser(Uri.parse(url)));
+        // Only real web addresses: a blob: address made by the page means nothing to another app.
+        web.setDownloadListener((url, userAgent, disposition, mimeType, length) -> {
+            if (url != null && (url.startsWith("http://") || url.startsWith("https://"))) {
+                openInBrowser(Uri.parse(url));
+            }
+        });
     }
 
     @Override
@@ -491,20 +524,26 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public String readText() {
             if (stale) {
-                String text = "";
                 try {
                     ClipData clip = manager.getPrimaryClip();
-                    if (clip != null && clip.getItemCount() > 0) {
-                        CharSequence value = clip.getItemAt(0).getText();
-                        if (value != null) {
-                            text = value.toString();
+                    // null: the clipboard is empty, or Android refused because the app does not
+                    // have focus right now. Keep "stale" so the next call reads again.
+                    if (clip != null) {
+                        String text = "";
+                        if (clip.getItemCount() > 0) {
+                            CharSequence value = clip.getItemAt(0).getText();
+                            if (value != null) {
+                                text = value.toString();
+                            }
                         }
+                        cached = text;
+                        stale = false;
+                    } else {
+                        cached = "";
                     }
                 } catch (RuntimeException e) {
                     // Android refuses clipboard access while the app is not in front.
                 }
-                cached = text;
-                stale = false;
             }
             return cached;
         }

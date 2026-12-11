@@ -33,6 +33,9 @@ function Test-Admin {
 function Invoke-WslText {
     param([string[]]$Arguments)
     $env:WSL_UTF8 = '1'
+    # Windows PowerShell 5.1 turns anything a program writes to a redirected stderr into a
+    # terminating error when the preference is 'Stop'. Here stderr is just noise to drop.
+    $ErrorActionPreference = 'Continue'
     $output = & wsl @Arguments 2>$null
     $code = $LASTEXITCODE
     $lines = @($output | ForEach-Object { ("$_" -replace "`0", '').Trim() } | Where-Object { $_ -ne '' })
@@ -68,11 +71,17 @@ function Get-DistroVersion {
     return 0
 }
 
+# The functions below print as they go and return nothing: wsl.exe is called directly, so its
+# output and prompts reach the console. The result is left in $script:ExitCode.
+$script:ExitCode = 0
+
+# WSL itself is missing: needs administrator rights and a restart.
 function Install-Wsl {
     if (-not (Test-Admin)) {
-        Write-Fail 'WSL2 with Ubuntu is not installed, and installing it needs administrator rights.'
+        Write-Fail 'WSL2 is not installed, and installing it needs administrator rights.'
         Write-Info 'Right-click PowerShell, choose "Run as administrator", and run this script again.'
-        return 1
+        $script:ExitCode = 1
+        return
     }
     Write-Host 'Installing WSL2 and Ubuntu. This can take several minutes...'
     & wsl --install -d Ubuntu
@@ -80,7 +89,8 @@ function Install-Wsl {
         Write-Fail 'wsl --install failed.'
         Write-Info 'Check that virtualization is enabled in the BIOS/UEFI and that Windows is up to date,'
         Write-Info 'then run this script again.'
-        return 1
+        $script:ExitCode = 1
+        return
     }
     Write-Ok 'WSL2 and Ubuntu installed.'
     Write-Host ''
@@ -88,16 +98,36 @@ function Install-Wsl {
     Write-Host '  1. Restart Windows.'
     Write-Host '  2. Ubuntu opens by itself after the restart (or open "Ubuntu" from the Start menu).'
     Write-Host '     Create the username and password it asks for.'
-    Write-Host '  3. Run this script again.'
-    return 0
+    Write-Host '  3. Run this script again, as the same Windows user who will use PocketCode.'
+}
+
+# WSL works but this Windows user has no Ubuntu yet. Distributions belong to one Windows user,
+# so this must not be done from another (administrator) account, and it needs no restart.
+function Install-Ubuntu {
+    Write-Host 'Installing Ubuntu for this Windows user. This can take several minutes...'
+    Write-Info 'If it asks for a new UNIX username and password, create them, then type: exit'
+    & wsl --install -d Ubuntu
+    if ($LASTEXITCODE -ne 0) {
+        Write-Fail 'wsl --install -d Ubuntu failed.'
+        Write-Info 'Install "Ubuntu" from the Microsoft Store instead, open it once, then run this script again.'
+        $script:ExitCode = 1
+        return
+    }
+    Write-Ok 'Ubuntu installed.'
+    Write-Host ''
+    Write-Host 'NEXT:'
+    Write-Host '  1. If you have not created an Ubuntu username and password yet, open "Ubuntu" from the'
+    Write-Host '     Start menu and create them.'
+    Write-Host '  2. Run this script again.'
 }
 
 function Invoke-Main {
+    $script:ExitCode = 0
     Write-Host '== 1. WSL2 and Ubuntu =='
-    if (-not (Test-WslAvailable)) { return (Install-Wsl) }
+    if (-not (Test-WslAvailable)) { Install-Wsl; return }
 
     $distro = Get-UbuntuDistro
-    if (-not $distro) { return (Install-Wsl) }
+    if (-not $distro) { Install-Ubuntu; return }
     Write-Ok "Ubuntu found: $distro"
 
     $version = Get-DistroVersion $distro
@@ -107,7 +137,8 @@ function Invoke-Main {
         if ($LASTEXITCODE -ne 0) {
             Write-Fail "Could not convert $distro to WSL 2."
             Write-Info "Run:  wsl --set-version $distro 2   and then this script again."
-            return 1
+            $script:ExitCode = 1
+            return
         }
     }
     Write-Ok 'WSL version 2'
@@ -118,13 +149,15 @@ function Invoke-Main {
     if ($who.ExitCode -ne 0 -or $who.Lines.Count -eq 0) {
         Write-Fail "Ubuntu did not start."
         Write-Info 'Open "Ubuntu" from the Start menu once, finish its setup, then run this script again.'
-        return 1
+        $script:ExitCode = 1
+        return
     }
     if ($who.Lines[0] -eq '0') {
         Write-Fail 'Ubuntu has no user account yet.'
         Write-Info 'Open "Ubuntu" from the Start menu, create the username and password it asks for,'
         Write-Info 'then run this script again.'
-        return 1
+        $script:ExitCode = 1
+        return
     }
     Write-Ok 'Ubuntu user account is set up'
 
@@ -135,18 +168,20 @@ function Invoke-Main {
     # mangles both when it passes an argument to a native program such as wsl.exe.
     $branchArg = ''
     if ($Branch -ne '') { $branchArg = "-b '$Branch' " }
+    $update = "git -C ~/pocketcode pull --ff-only || echo '[WARN] Could not update ~/pocketcode; using the copy that is already there.'"
     $script = @(
         'set -e',
         'sudo apt-get update',
         'sudo apt-get install -y git',
-        "if [ -d ~/pocketcode/.git ]; then git -C ~/pocketcode pull --ff-only; else git clone $branchArg'$RepoUrl' ~/pocketcode; fi",
+        "if [ -d ~/pocketcode/.git ]; then $update; else git clone $branchArg'$RepoUrl' ~/pocketcode; fi",
         'bash ~/pocketcode/installer/install-linux.sh'
     ) -join '; '
     & wsl -d $distro -- bash -lc $script
     if ($LASTEXITCODE -ne 0) {
         Write-Fail 'The Linux installer reported a problem (see the [FAIL] lines above).'
         Write-Info "Fix it, then run this script again. To look around: wsl -d $distro"
-        return 1
+        $script:ExitCode = 1
+        return
     }
     Write-Ok 'PocketCode installed inside Ubuntu'
 
@@ -156,10 +191,10 @@ function Invoke-Main {
     Write-Host '  2. In Ubuntu, run:  pocketcode start'
     Write-Host '  3. In your Windows browser, open:  http://127.0.0.1:8080'
     Write-Host '  Keep the Ubuntu window open while you work: closing it lets Windows stop the IDE.'
-    return 0
 }
 
 # Run unless the file is being dot-sourced (which is how it is tested).
 if ($MyInvocation.InvocationName -ne '.') {
-    exit (Invoke-Main)
+    Invoke-Main
+    exit $script:ExitCode
 }

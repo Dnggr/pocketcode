@@ -2,7 +2,7 @@
   "name": "pocketcode-keys",
   "displayName": "PocketCode Keys",
   "description": "On-screen key row in the status bar for coding on a phone: Tab, Esc, arrows, symbols, and terminal control keys.",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "publisher": "pocketcode",
   "license": "MIT",
   "private": true,

@@ -5,6 +5,9 @@ name: Android launcher APK
 
 on:
   push:
+    branches:
+      - main
+      - "claude/**"
     paths:
       - "android/**"
       - ".github/workflows/android-apk.yml"
@@ -51,10 +54,16 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release delete apk-latest --yes --cleanup-tag --repo "$GITHUB_REPOSITORY" || true
-          gh release create apk-latest pocketcode-launcher.apk \
-            --repo "$GITHUB_REPOSITORY" \
-            --target "$GITHUB_SHA" \
-            --prerelease \
-            --title "PocketCode launcher (latest build)" \
-            --notes "Built from $GITHUB_SHA (run $GITHUB_RUN_NUMBER). Debug-signed test build. Needs Termux with PocketCode installed. If Android refuses to install it over an older PocketCode build, uninstall the old one first; your code lives in Termux and is not affected."
+          notes="Built from $GITHUB_SHA (run $GITHUB_RUN_NUMBER). Debug-signed test build. Needs Termux with PocketCode installed. If Android refuses to install it over an older PocketCode build, uninstall the old one first; your code lives in Termux and is not affected."
+          # Replace the file on the existing release, so the download link never disappears.
+          if gh release view apk-latest --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload apk-latest pocketcode-launcher.apk --clobber --repo "$GITHUB_REPOSITORY"
+            gh release edit apk-latest --repo "$GITHUB_REPOSITORY" --notes "$notes"
+          else
+            gh release create apk-latest pocketcode-launcher.apk \
+              --repo "$GITHUB_REPOSITORY" \
+              --target "$GITHUB_SHA" \
+              --prerelease \
+              --title "PocketCode launcher (latest build)" \
+              --notes "$notes"
+          fi
