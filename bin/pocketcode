@@ -63,11 +63,25 @@ ext_ids() {
   grep -v '^[[:space:]]*\(#\|$\)' "$EXT_LIST" | tr -d '\r' | sed 's/[[:space:]]*$//'
 }
 
+# Print a process ID followed by all of its descendants.
+tree_pids() {
+  local pid=$1 child
+  echo "$pid"
+  for child in $(pgrep -P "$pid" 2>/dev/null || true); do
+    tree_pids "$child"
+  done
+}
+
 cmd_start() {
   need_code_server
   if is_running; then
     echo "[ OK ] PocketCode is already running: $(url)"
     return 0
+  fi
+  if is_healthy; then
+    echo "[FAIL] Something else is already answering at $(url) (not started by 'pocketcode start')."
+    echo "       fix: stop that process (for example: pkill -f code-server), then run 'pocketcode start'"
+    return 1
   fi
   mkdir -p "$RUN_DIR"
   if [ "$IS_TERMUX" -eq 1 ] && command -v termux-wake-lock >/dev/null 2>&1; then
@@ -102,16 +116,19 @@ cmd_stop() {
     echo "[ OK ] PocketCode is not running."
     return 0
   fi
-  local pid i
-  pid=$(cat "$PID_FILE")
-  kill "$pid" 2>/dev/null || true
+  # The code-server launcher can be a wrapper script, so stop the whole process tree.
+  local pids p i alive
+  pids=$(tree_pids "$(cat "$PID_FILE")")
+  for p in $pids; do kill "$p" 2>/dev/null || true; done
   for i in $(seq 1 10); do
-    kill -0 "$pid" 2>/dev/null || break
+    alive=0
+    for p in $pids; do
+      if kill -0 "$p" 2>/dev/null; then alive=1; fi
+    done
+    [ "$alive" -eq 1 ] || break
     sleep 1
   done
-  if kill -0 "$pid" 2>/dev/null; then
-    kill -9 "$pid" 2>/dev/null || true
-  fi
+  for p in $pids; do kill -9 "$p" 2>/dev/null || true; done
   rm -f "$PID_FILE"
   if [ "$IS_TERMUX" -eq 1 ] && command -v termux-wake-unlock >/dev/null 2>&1; then
     termux-wake-unlock || true

@@ -1,0 +1,210 @@
+#!/data/data/com.termux/files/usr/bin/bash
+# PocketCode installer for Android (Termux from F-Droid). No root, no sudo.
+# Safe to run more than once.
+#
+#   pkg install -y git && git clone https://github.com/dnggr/pocketcode.git && bash pocketcode/installer/install-termux.sh
+set -euo pipefail
+
+if [ -z "${PREFIX:-}" ] || [ ! -d /data/data/com.termux/files/usr ]; then
+  echo "[FAIL] This script must run inside Termux on Android. On Linux or WSL2 use install-linux.sh."
+  exit 1
+fi
+
+REPO_URL="${POCKETCODE_REPO_URL:-https://github.com/dnggr/pocketcode.git}"
+SHARE="$PREFIX/share/pocketcode"
+BIN_DIR="$PREFIX/bin"
+SHIM="$SHARE/android-as-linux.js"
+CS_USER_DIR="$HOME/.local/share/code-server/User"
+CS_CONFIG_DIR="$HOME/.config/code-server"
+LOG="$SHARE/install.log"
+STAMP=$(date +%Y%m%d-%H%M%S)
+FAILED=()
+EXT_FAILED=()
+
+mkdir -p "$SHARE"
+: >"$LOG"
+export DEBIAN_FRONTEND=noninteractive
+
+ok() { printf '[ OK ] %s\n' "$*"; }
+fail() {
+  printf '[FAIL] %s\n' "$*"
+  FAILED+=("$*")
+}
+die() {
+  printf '[FAIL] %s\n' "$*"
+  echo "Install stopped. Full log: $LOG"
+  exit 1
+}
+# step "description" command...   -> prints [ OK ] or [FAIL], returns the command's status
+step() {
+  local desc=$1
+  shift
+  if "$@" >>"$LOG" 2>&1; then
+    ok "$desc"
+  else
+    fail "$desc"
+    return 1
+  fi
+}
+
+pkg_install() { pkg install -y -o Dpkg::Options::=--force-confold "$@"; }
+
+# code-server with the platform shim, so extensions install and load on Android.
+cs() { NODE_OPTIONS="--require $SHIM" code-server "$@"; }
+
+# --- Locate the repo (clone it when this script was piped from curl) ---------
+SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" 2>/dev/null && pwd || echo "")
+REPO=$(dirname "${SCRIPT_DIR:-/nonexistent/x}")
+if [ ! -f "$REPO/installer/extensions.txt" ]; then
+  step "git" pkg_install git || die "git is needed to download PocketCode"
+  REPO="$SHARE/src"
+  if [ -d "$REPO/.git" ]; then
+    step "Update PocketCode source" git -C "$REPO" pull --ff-only || true
+  else
+    step "Download PocketCode source" git clone --depth 1 "$REPO_URL" "$REPO" || die "could not clone $REPO_URL"
+  fi
+fi
+
+echo "== 1. Packages =="
+step "pkg update" pkg update -y || true
+step "pkg upgrade" pkg upgrade -y -o Dpkg::Options::=--force-confold || true
+step "tur-repo" pkg_install tur-repo || die "tur-repo is required for code-server"
+step "pkg update (with tur-repo)" pkg update -y || true
+for p in python python-pip ruff nodejs-lts sqlite postgresql redis git ripgrep openssh curl; do
+  step "$p" pkg_install "$p" || true
+done
+for m in redis tinydb pymongo; do
+  step "pip: $m" pip install "$m" || true
+done
+
+echo "== 2. code-server =="
+if command -v code-server >/dev/null 2>&1; then
+  ok "code-server (already installed)"
+else
+  step "code-server" pkg_install code-server || die "code-server did not install. See $LOG"
+fi
+step "android-as-linux.js shim" cp "$REPO/installer/android-as-linux.js" "$SHIM" || die "could not install the platform shim"
+step "code-server runs with the shim" cs --version || true
+
+echo "== 3. Settings =="
+# install_config <source> <destination>: back up a different existing file, then copy.
+install_config() {
+  local src=$1 dest=$2
+  mkdir -p "$(dirname "$dest")"
+  if [ -f "$dest" ] && ! cmp -s "$src" "$dest"; then
+    cp "$dest" "$dest.bak-$STAMP"
+    echo "       backed up existing $(basename "$dest") to $dest.bak-$STAMP"
+  fi
+  cp "$src" "$dest"
+}
+# Android settings = repo settings + the Termux ruff binary (the bundled one cannot run here).
+make_android_settings() {
+  node -e '
+    const fs = require("fs");
+    const s = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+    s["ruff.path"] = [process.argv[2]];
+    fs.writeFileSync(process.argv[3], JSON.stringify(s, null, 2) + "\n");
+  ' "$REPO/config/settings.json" "$PREFIX/bin/ruff" "$SHARE/settings.android.json"
+}
+if step "ruff.path -> $PREFIX/bin/ruff" make_android_settings; then
+  step "settings.json" install_config "$SHARE/settings.android.json" "$CS_USER_DIR/settings.json" || true
+fi
+step "keybindings.json" install_config "$REPO/config/keybindings.json" "$CS_USER_DIR/keybindings.json" || true
+
+echo "== 4. Extensions (Open VSX) =="
+while IFS= read -r id; do
+  if cs --install-extension "$id" >>"$LOG" 2>&1; then
+    ok "$id"
+  else
+    printf '[FAIL] %s\n' "$id"
+    EXT_FAILED+=("$id")
+  fi
+done < <(grep -v '^[[:space:]]*\(#\|$\)' "$REPO/installer/extensions.txt" | tr -d '\r' | sed 's/[[:space:]]*$//')
+
+echo "== 5. Key row extension =="
+# Optional dependencies of the packaging tool are native binaries that do not build on Android
+# and are not needed to package.
+build_keys() {
+  (cd "$REPO/pocketcode-keys" && npm install --omit=optional --no-audit --no-fund && npm run package -- --out "$SHARE/pocketcode-keys.vsix")
+}
+if [ -f "$REPO/pocketcode-keys/package.json" ]; then
+  if step "Build pocketcode-keys.vsix" build_keys; then
+    step "Install pocketcode-keys" cs --install-extension "$SHARE/pocketcode-keys.vsix" --force || true
+  fi
+else
+  fail "pocketcode-keys source not found in $REPO"
+fi
+
+echo "== 6. AI autocomplete config =="
+if [ -f "$HOME/.continue/config.yaml" ]; then
+  ok "$HOME/.continue/config.yaml already exists (left untouched)"
+else
+  mkdir -p "$HOME/.continue"
+  step "$HOME/.continue/config.yaml (example, edit it to enable AI)" \
+    cp "$REPO/config/continue-config.example.yaml" "$HOME/.continue/config.yaml" || true
+fi
+
+echo "== 7. pocketcode command =="
+install_cli() {
+  install -m 755 "$REPO/bin/pocketcode" "$BIN_DIR/pocketcode"
+  # Termux has no /usr/bin/env; point the shebang at Termux's bash.
+  sed -i "1s|.*|#!$PREFIX/bin/bash|" "$BIN_DIR/pocketcode"
+  cp "$REPO/installer/extensions.txt" "$SHARE/extensions.txt"
+}
+step "pocketcode -> $BIN_DIR/pocketcode" install_cli || true
+
+echo "== 8. code-server config =="
+write_cs_config() {
+  local dest="$CS_CONFIG_DIR/config.yaml" tmp
+  mkdir -p "$CS_CONFIG_DIR"
+  tmp=$(mktemp)
+  printf 'bind-addr: 127.0.0.1:8080\nauth: none\ncert: false\n' >"$tmp"
+  if [ -f "$dest" ] && ! cmp -s "$tmp" "$dest"; then
+    cp "$dest" "$dest.bak-$STAMP"
+  fi
+  mv "$tmp" "$dest"
+}
+step "bind 127.0.0.1:8080, auth none (localhost only)" write_cs_config || true
+
+echo "== 9. Android =="
+if [ -d "$HOME/storage" ]; then
+  ok "shared storage already set up (~/storage)"
+else
+  echo "       Android will ask for storage permission: tap Allow."
+  step "termux-setup-storage" termux-setup-storage || true
+fi
+step "termux-wake-lock" termux-wake-lock || true
+
+echo
+echo "== Summary =="
+if [ "${#EXT_FAILED[@]}" -gt 0 ]; then
+  echo "Extensions that failed (${#EXT_FAILED[@]}): ${EXT_FAILED[*]}"
+  echo "  retry later with: pocketcode update"
+else
+  echo "Extensions: all installed."
+fi
+if [ "${#FAILED[@]}" -gt 0 ]; then
+  echo "Steps that failed (${#FAILED[@]}):"
+  printf '  - %s\n' "${FAILED[@]}"
+  echo "Full log: $LOG"
+else
+  echo "Steps: all OK."
+fi
+cat <<'NEXT'
+
+Next:
+  1. pocketcode doctor
+  2. pocketcode start
+  3. Open http://127.0.0.1:8080 in Chrome, then menu -> Add to Home screen
+
+Keyboard: the key row at the bottom of the IDE covers Tab, Esc, arrows and symbols.
+For real Ctrl shortcuts (Ctrl+S, Ctrl+P, Ctrl+/), install the "Unexpected Keyboard"
+app from F-Droid or the Play Store. A Bluetooth keyboard also works with no setup.
+
+Battery: Android stops background apps. In Android Settings -> Apps -> Termux -> Battery,
+choose "Unrestricted" (or turn off battery optimisation) so the IDE keeps running.
+NEXT
+
+if [ "${#FAILED[@]}" -gt 0 ] || [ "${#EXT_FAILED[@]}" -gt 0 ]; then
+  exit 1
+fi
