@@ -171,8 +171,11 @@ pocketcode/
 │  ├─ install-termux.sh        # Android
 │  ├─ install-linux.sh         # Debian/Ubuntu, also used inside WSL2
 │  ├─ install-windows.ps1      # enables WSL2 + Ubuntu, then runs install-linux.sh
-│  ├─ extensions.txt           # one Open VSX extension ID per line
-│  └─ android-as-linux.js      # platform shim for Termux
+│  ├─ extensions.txt           # core extensions, one Open VSX ID per line
+│  ├─ extensions-db.txt        # optional group: database tools
+│  ├─ extensions-ai.txt        # optional group: AI autocomplete
+│  ├─ android-as-linux.js      # platform shim for Termux
+│  └─ android-cpus.js          # build-time fix for os.cpus() on Android
 ├─ config/
 │  ├─ settings.json            # copied to code-server User/settings.json
 │  ├─ keybindings.json
@@ -251,6 +254,8 @@ NODE_OPTIONS="--require $PREFIX/share/pocketcode/android-as-linux.js" code-serve
 | `pocketcode status` | Running or not, port, version |
 | `pocketcode update` | Update code-server and reinstall extensions |
 | `pocketcode doctor` | Check each runtime and extension, print PASS/FAIL per item with the fix |
+| `pocketcode add <group>` | Install an optional extension group: `db` or `ai` |
+| `pocketcode remove <group>` | Uninstall an optional extension group |
 
 ---
 
@@ -265,7 +270,16 @@ NODE_OPTIONS="--require $PREFIX/share/pocketcode/android-as-linux.js" code-serve
 | Tailwind | `bradlc.vscode-tailwindcss`, `ritwickdey.LiveServer` | Open `index.html` with Live Server | `samples/tailwind/index.html` |
 | General | `esbenp.prettier-vscode`, `usernamehw.errorlens`, `christian-kohler.path-intellisense`, `mikestead.dotenv`, `Continue.continue` | | |
 
-`installer/extensions.txt` is exactly the IDs above, one per line. Verify each on [open-vsx.org](https://open-vsx.org) and replace any that are missing.
+Verify each ID on [open-vsx.org](https://open-vsx.org) and replace any that are missing.
+
+**Lite default (for low-end phones).** Only the core set in `installer/extensions.txt` is installed: Python, Tailwind and General, minus Continue. Two groups are opt-in because they load at startup whether or not you use them:
+
+| Group | File | Extensions | RAM cost (measured on Linux x86-64) | Commands |
+|---|---|---|---|---|
+| `db` | `installer/extensions-db.txt` | SQLTools + both drivers, Database Client, MongoDB | about 315 MB | `pocketcode add db` / `pocketcode remove db` |
+| `ai` | `installer/extensions-ai.txt` | Continue | about 230 MB | `pocketcode add ai` / `pocketcode remove ai` |
+
+Measured with a Python file open at phone width: 1,809 MB of server-side memory with everything installed, 1,115 MB with the lite default. SQL, Redis and TinyDB practice work from the terminal without the `db` group. AI autocomplete (section 9) needs `pocketcode add ai` first.
 
 **Tailwind on Android:** the sample uses the Tailwind Play CDN `<script>` tag so it works with no build step. For a real project try `npm install tailwindcss @tailwindcss/cli`; if the native binary fails on Android, use `tailwindcss@3`.
 
@@ -310,7 +324,7 @@ The status-bar key row cannot hold Ctrl as a modifier. For real shortcuts (Ctrl+
 
 ## 9. AI tab autocomplete
 
-Provided by the open-source **Continue** extension (`Continue.continue`). It shows grey inline code as you type; **Tab** (or the `✓` key-row button) accepts it, **Esc** dismisses it.
+Provided by the open-source **Continue** extension (`Continue.continue`). It is not installed by default: run `pocketcode add ai` first. It shows grey inline code as you type; **Tab** (or the `✓` key-row button) accepts it, **Esc** dismisses it.
 
 Continue needs a model. Pick one and edit `~/.continue/config.yaml`.
 

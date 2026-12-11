@@ -118,7 +118,7 @@ install_config() {
 step "settings.json" install_config "$REPO/config/settings.json" "$CS_USER_DIR/settings.json" || true
 step "keybindings.json" install_config "$REPO/config/keybindings.json" "$CS_USER_DIR/keybindings.json" || true
 
-echo "== 4. Extensions (Open VSX) =="
+echo "== 4. Extensions (Open VSX, core set) =="
 while IFS= read -r id; do
   if code-server --install-extension "$id" >>"$LOG" 2>&1; then
     ok "$id"
@@ -154,7 +154,7 @@ fi
 echo "== 7. pocketcode command =="
 install_cli() {
   install -m 755 "$REPO/bin/pocketcode" "$BIN_DIR/pocketcode"
-  cp "$REPO/installer/extensions.txt" "$SHARE/extensions.txt"
+  cp "$REPO/installer/extensions.txt" "$REPO/installer/extensions-db.txt" "$REPO/installer/extensions-ai.txt" "$SHARE/"
 }
 step "pocketcode -> $BIN_DIR/pocketcode" install_cli || true
 
@@ -186,6 +186,10 @@ if [ "${#FAILED[@]}" -gt 0 ]; then
 else
   echo "Steps: all OK."
 fi
+echo
+echo "Optional, not installed by default to save memory:"
+echo "  pocketcode add db    database tools (SQLTools, Database Client, MongoDB)"
+echo "  pocketcode add ai    AI tab autocomplete (Continue)"
 echo
 echo "Next:"
 echo "  1. Open a new terminal (or run: source ~/.bashrc)"

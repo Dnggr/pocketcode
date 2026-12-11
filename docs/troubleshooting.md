@@ -44,8 +44,15 @@ Android is killing Termux.
    that turns it off on your Android version.
 
 **Slow, or the browser tab reloads by itself**
-The phone is out of memory. Close other apps and browser tabs. In the Extensions panel, disable
-extensions you are not using right now (MongoDB and the database client are the heaviest).
+The phone is out of memory. Close other apps and browser tabs. If you added the optional groups,
+remove the ones you are not using right now:
+
+```bash
+pocketcode remove db     # database tools, about 315 MB
+pocketcode remove ai     # AI autocomplete, about 230 MB
+```
+
+Add them back any time with `pocketcode add db` or `pocketcode add ai`.
 
 ---
 
@@ -165,6 +172,7 @@ Stop it on Android with `pg_ctl -D $PREFIX/var/lib/postgresql stop`.
 The server is not running. Start it with the commands above.
 
 **SQLTools: connect to a database**
+SQLTools is in the optional `db` group: run `pocketcode add db` first, then reload the page.
 SQLTools icon in the activity bar → Add New Connection → SQLite → Database File: the path to your
 `.db` file. For PostgreSQL: server `127.0.0.1`, port `5432`, database `practice`, your username.
 
@@ -237,7 +245,8 @@ say the functions are ready.
 ## AI autocomplete
 
 **No grey suggestions appear**
-That is the default until you choose a model. Edit `~/.continue/config.yaml` (section 9 of the
+AI autocomplete is not installed by default. Run `pocketcode add ai`, then reload the page.
+After that it still shows nothing until you choose a model. Edit `~/.continue/config.yaml` (section 9 of the
 main README). Without a model, Tab still completes from IntelliSense and snippets.
 
 **Ollama on my PC is not reachable from the phone**

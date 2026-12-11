@@ -143,7 +143,7 @@ if step "ruff.path -> $PREFIX/bin/ruff" make_android_settings; then
 fi
 step "keybindings.json" install_config "$REPO/config/keybindings.json" "$CS_USER_DIR/keybindings.json" || true
 
-echo "== 4. Extensions (Open VSX) =="
+echo "== 4. Extensions (Open VSX, core set) =="
 while IFS= read -r id; do
   if cs --install-extension "$id" >>"$LOG" 2>&1; then
     ok "$id"
@@ -184,7 +184,7 @@ install_cli() {
   install -m 755 "$REPO/bin/pocketcode" "$BIN_DIR/pocketcode"
   # Termux has no /usr/bin/env; point the shebang at Termux's bash.
   sed -i "1s|.*|#!$PREFIX/bin/bash|" "$BIN_DIR/pocketcode"
-  cp "$REPO/installer/extensions.txt" "$SHARE/extensions.txt"
+  cp "$REPO/installer/extensions.txt" "$REPO/installer/extensions-db.txt" "$REPO/installer/extensions-ai.txt" "$SHARE/"
 }
 step "pocketcode -> $BIN_DIR/pocketcode" install_cli || true
 
@@ -226,6 +226,10 @@ else
   echo "Steps: all OK."
 fi
 cat <<'NEXT'
+
+Optional, not installed by default to save memory:
+  pocketcode add db    database tools (SQLTools, Database Client, MongoDB)
+  pocketcode add ai    AI tab autocomplete (Continue)
 
 Next:
   1. pocketcode doctor

@@ -1,0 +1,9 @@
+# Optional group "db": database tools. About 315 MB of RAM while the IDE runs.
+# Install with: pocketcode add db      Remove with: pocketcode remove db
+# SQL, Redis and TinyDB practice work from the terminal without these.
+mtxr.sqltools
+mtxr.sqltools-driver-sqlite
+mtxr.sqltools-driver-pg
+cweijan.dbclient-jdbc
+cweijan.vscode-database-client2
+mongodb.mongodb-vscode

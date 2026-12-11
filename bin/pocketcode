@@ -78,9 +78,29 @@ need_code_server() {
   fi
 }
 
-ext_ids() {
-  [ -f "$EXT_LIST" ] || return 0
-  grep -v '^[[:space:]]*\(#\|$\)' "$EXT_LIST" | tr -d '\r' | sed 's/[[:space:]]*$//'
+# ids_in <file>: extension IDs in a list file, without comments and blank lines.
+ids_in() {
+  [ -f "$1" ] || return 0
+  grep -v '^[[:space:]]*\(#\|$\)' "$1" | tr -d '\r' | sed 's/[[:space:]]*$//'
+}
+
+ext_ids() { ids_in "$EXT_LIST"; }
+
+# Optional extension groups: installed only on request, to keep low-end phones light.
+GROUPS_AVAILABLE="db ai"
+group_file() { echo "$SHARE/extensions-$1.txt"; }
+group_desc() {
+  case "$1" in
+    db) echo "database tools (SQLTools, Database Client, MongoDB), about 315 MB of RAM" ;;
+    ai) echo "AI tab autocomplete (Continue), about 230 MB of RAM" ;;
+  esac
+}
+installed_lower() { cs --list-extensions 2>/dev/null | tr '[:upper:]' '[:lower:]' || true; }
+# A group counts as installed when its last (main) extension is installed.
+group_installed() { # group_installed <group> <installed-list>
+  local last
+  last=$(ids_in "$(group_file "$1")" | tail -n 1 | tr '[:upper:]' '[:lower:]')
+  [ -n "$last" ] && grep -qxF "$last" <<<"$2"
 }
 
 # Print a process ID followed by all of its descendants.
@@ -186,6 +206,8 @@ cmd_update() {
     if curl -fsSL https://code-server.dev/install.sh | sh; then echo "[ OK ] code-server"; else echo "[FAIL] code-server"; failed=1; fi
   fi
   echo "Reinstalling extensions..."
+  local installed group
+  installed=$(installed_lower)
   while IFS= read -r id; do
     if cs --install-extension "$id" --force >/dev/null 2>&1; then
       echo "[ OK ] $id"
@@ -193,7 +215,12 @@ cmd_update() {
       echo "[FAIL] $id"
       failed=1
     fi
-  done < <(ext_ids)
+  done < <(
+    ext_ids
+    for group in $GROUPS_AVAILABLE; do
+      if group_installed "$group" "$installed"; then ids_in "$(group_file "$group")"; fi
+    done
+  )
   if [ -f "$SHARE/pocketcode-keys.vsix" ]; then
     if cs --install-extension "$SHARE/pocketcode-keys.vsix" --force >/dev/null 2>&1; then
       echo "[ OK ] $KEYS_ID"
@@ -205,6 +232,70 @@ cmd_update() {
   if [ "$was_running" -eq 1 ]; then
     cmd_start || failed=1
   fi
+  return "$failed"
+}
+
+need_group() {
+  case " $GROUPS_AVAILABLE " in
+    *" ${1:-} "*) ;;
+    *)
+      echo "Usage: pocketcode ${2} <group>"
+      local g
+      for g in $GROUPS_AVAILABLE; do echo "  $g   $(group_desc "$g")"; done
+      exit 1
+      ;;
+  esac
+  if [ ! -f "$(group_file "$1")" ]; then
+    echo "[FAIL] $(group_file "$1") is missing. Re-run the PocketCode installer."
+    exit 1
+  fi
+}
+
+restart_hint() {
+  if is_running; then
+    echo "Reload the IDE page in your browser to apply."
+  fi
+}
+
+cmd_add() {
+  need_code_server
+  need_group "${1:-}" add
+  local id failed=0
+  echo "Installing: $(group_desc "$1")"
+  while IFS= read -r id; do
+    if cs --install-extension "$id" >/dev/null 2>&1; then
+      echo "[ OK ] $id"
+    else
+      echo "[FAIL] $id"
+      failed=1
+    fi
+  done < <(ids_in "$(group_file "$1")")
+  restart_hint
+  return "$failed"
+}
+
+cmd_remove() {
+  need_code_server
+  need_group "${1:-}" remove
+  local id installed lower failed=0
+  installed=$(installed_lower)
+  echo "Removing: $(group_desc "$1")"
+  # Reverse order, so an extension is removed before the ones it depends on.
+  while IFS= read -r id; do
+    lower=$(echo "$id" | tr '[:upper:]' '[:lower:]')
+    if ! grep -qxF "$lower" <<<"$installed"; then
+      echo "[ OK ] $id (not installed)"
+    elif cs --uninstall-extension "$id" >/dev/null 2>&1; then
+      echo "[ OK ] $id removed"
+    elif ! grep -qxF "$lower" <<<"$(installed_lower)"; then
+      # Already gone: it was removed together with the extension that depended on it.
+      echo "[ OK ] $id removed"
+    else
+      echo "[FAIL] $id"
+      failed=1
+    fi
+  done < <(ids_in "$(group_file "$1")" | sed '1!G;h;$!d')
+  restart_hint
   return "$failed"
 }
 
@@ -227,7 +318,7 @@ bound_local() { case "$(bind_addr)" in 127.0.0.1:* | localhost:*) return 0 ;; *)
 node_ok() { [ "$(node -p 'process.versions.node.split(".")[0]')" -ge 20 ]; }
 
 cmd_doctor() {
-  local pkg_fix pip_fix rerun installed id lower
+  local pkg_fix pip_fix rerun installed id lower group
   if [ "$IS_TERMUX" -eq 1 ]; then
     pkg_fix="pkg install -y"
     pip_fix="pip install"
@@ -274,16 +365,26 @@ cmd_doctor() {
   fi
 
   echo "== Extensions =="
-  installed=""
-  if has code-server; then
-    installed=$(cs --list-extensions 2>/dev/null | tr '[:upper:]' '[:lower:]' || true)
-  fi
+  installed=$(installed_lower)
   while IFS= read -r id; do
     lower=$(echo "$id" | tr '[:upper:]' '[:lower:]')
     check "$id" "code-server --install-extension $id   (on Android: pocketcode update)" \
       grep -qxF "$lower" <<<"$installed"
   done < <(ext_ids)
   check "$KEYS_ID (key row)" "$rerun" grep -qxF "$KEYS_ID" <<<"$installed"
+
+  echo "== Optional groups =="
+  for group in $GROUPS_AVAILABLE; do
+    if group_installed "$group" "$installed"; then
+      while IFS= read -r id; do
+        lower=$(echo "$id" | tr '[:upper:]' '[:lower:]')
+        check "$group: $id" "pocketcode add $group" grep -qxF "$lower" <<<"$installed"
+      done < <(ids_in "$(group_file "$group")")
+    else
+      echo "[ -- ] $group: not installed. $(group_desc "$group")"
+      echo "       add: pocketcode add $group"
+    fi
+  done
 
   echo
   if [ "$DOCTOR_FAILS" -eq 0 ]; then
@@ -303,6 +404,12 @@ Usage: pocketcode <command>
   status   Running or not, address, version
   update   Update code-server and reinstall extensions
   doctor   Check every runtime and extension (PASS/FAIL with the fix)
+  add <group>      Install an optional extension group
+  remove <group>   Uninstall an optional extension group
+
+Optional groups (not installed by default, to save memory):
+  db   database tools (SQLTools, Database Client, MongoDB)
+  ai   AI tab autocomplete (Continue)
 USAGE
 }
 
@@ -312,6 +419,8 @@ case "${1:-}" in
   status) cmd_status ;;
   update) cmd_update ;;
   doctor) cmd_doctor ;;
+  add) cmd_add "${2:-}" ;;
+  remove) cmd_remove "${2:-}" ;;
   -h | --help | help) usage ;;
   *)
     usage
