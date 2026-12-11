@@ -23,12 +23,32 @@ EXT_LIST="$SHARE/extensions.txt"
 SHIM="$SHARE/android-as-linux.js"
 KEYS_ID="pocketcode.pocketcode-keys"
 
+# On Android the code-server package runs on its own bundled Node.js, which can be built against
+# a newer C++ runtime than Termux ships ("CANNOT LINK EXECUTABLE"). When that happens, run
+# code-server on Termux's own node instead.
+CS_ENTRY="${PREFIX:-/data/data/com.termux/files/usr}/lib/code-server/out/node/entry.js"
+CS_MODE=""
+cs_raw() {
+  if [ -z "$CS_MODE" ]; then
+    CS_MODE=launcher
+    if [ "$IS_TERMUX" -eq 1 ] && ! code-server --version >/dev/null 2>&1 &&
+      node "$CS_ENTRY" --version >/dev/null 2>&1; then
+      CS_MODE=node
+    fi
+  fi
+  if [ "$CS_MODE" = node ]; then
+    node "$CS_ENTRY" "$@"
+  else
+    code-server "$@"
+  fi
+}
+
 # code-server, with the platform shim on Android so extensions install and load.
 cs() {
   if [ "$IS_TERMUX" -eq 1 ] && [ -f "$SHIM" ]; then
-    NODE_OPTIONS="--require $SHIM${NODE_OPTIONS:+ $NODE_OPTIONS}" code-server "$@"
+    NODE_OPTIONS="--require $SHIM${NODE_OPTIONS:+ $NODE_OPTIONS}" cs_raw "$@"
   else
-    code-server "$@"
+    cs_raw "$@"
   fi
 }
 
@@ -139,7 +159,8 @@ cmd_stop() {
 cmd_status() {
   local version="not installed"
   if command -v code-server >/dev/null 2>&1; then
-    version=$(code-server --version 2>/dev/null | head -n 1 || echo unknown)
+    version=$(cs_raw --version 2>/dev/null | head -n 1 || true)
+    version=${version:-installed but not working, run: pocketcode doctor}
   fi
   if is_running; then
     echo "Status:  running (pid $(cat "$PID_FILE"))"
@@ -218,7 +239,7 @@ cmd_doctor() {
   fi
 
   echo "== Runtimes =="
-  check "code-server" "$rerun" has code-server
+  check "code-server" "$rerun" cs_raw --version
   if [ "$IS_TERMUX" -eq 1 ]; then
     check "python" "$pkg_fix python" has python3
     check "node (20+)" "$pkg_fix nodejs-lts" node_ok

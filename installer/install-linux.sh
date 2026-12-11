@@ -34,6 +34,7 @@ die() {
 step() {
   local desc=$1
   shift
+  printf '\n===== %s =====\n' "$desc" >>"$LOG"
   if "$@" >>"$LOG" 2>&1; then
     ok "$desc"
   else

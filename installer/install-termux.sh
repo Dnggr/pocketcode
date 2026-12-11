@@ -39,6 +39,7 @@ die() {
 step() {
   local desc=$1
   shift
+  printf '\n===== %s =====\n' "$desc" >>"$LOG"
   if "$@" >>"$LOG" 2>&1; then
     ok "$desc"
   else
@@ -49,8 +50,30 @@ step() {
 
 pkg_install() { pkg install -y -o Dpkg::Options::=--force-confold "$@"; }
 
+# The code-server package runs on its own bundled Node.js (nodejs-24 from tur-repo), which can be
+# built against a newer C++ runtime than Termux ships ("CANNOT LINK EXECUTABLE"). When that
+# happens, run code-server on Termux's own node instead. Decided in step 2.
+CS_ENTRY="$PREFIX/lib/code-server/out/node/entry.js"
+CS_MODE=launcher
+cs_raw() {
+  if [ "$CS_MODE" = node ]; then
+    node "$CS_ENTRY" "$@"
+  else
+    code-server "$@"
+  fi
+}
+pick_cs_mode() {
+  if code-server --version; then
+    CS_MODE=launcher
+  elif node "$CS_ENTRY" --version; then
+    CS_MODE=node
+  else
+    return 1
+  fi
+}
+
 # code-server with the platform shim, so extensions install and load on Android.
-cs() { NODE_OPTIONS="--require $SHIM" code-server "$@"; }
+cs() { NODE_OPTIONS="--require $SHIM" cs_raw "$@"; }
 
 # --- Locate the repo (clone it when this script was piped from curl) ---------
 SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" 2>/dev/null && pwd || echo "")
@@ -82,6 +105,15 @@ if command -v code-server >/dev/null 2>&1; then
   ok "code-server (already installed)"
 else
   step "code-server" pkg_install code-server || die "code-server did not install. See $LOG"
+fi
+if pick_cs_mode >>"$LOG" 2>&1; then
+  if [ "$CS_MODE" = node ]; then
+    ok "code-server starts (using Termux's node: the bundled one does not link on this device)"
+  else
+    ok "code-server starts"
+  fi
+else
+  die "code-server does not start, with its own node or with Termux's. See $LOG"
 fi
 step "android-as-linux.js shim" cp "$REPO/installer/android-as-linux.js" "$SHIM" || die "could not install the platform shim"
 step "code-server runs with the shim" cs --version || true
