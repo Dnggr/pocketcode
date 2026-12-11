@@ -129,8 +129,10 @@ while IFS= read -r id; do
 done < <(grep -v '^[[:space:]]*\(#\|$\)' "$REPO/installer/extensions.txt" | tr -d '\r' | sed 's/[[:space:]]*$//')
 
 echo "== 5. Key row extension =="
+# --ignore-scripts: the packaging tool's signing helper has an install script that rejects
+# unsupported platforms. Signing is only for publishing, not for a local .vsix.
 build_keys() {
-  (cd "$REPO/pocketcode-keys" && npm install --no-audit --no-fund && npm run package -- --out "$SHARE/pocketcode-keys.vsix")
+  (cd "$REPO/pocketcode-keys" && npm install --ignore-scripts --no-audit --no-fund && npm run package -- --out "$SHARE/pocketcode-keys.vsix")
 }
 if [ -f "$REPO/pocketcode-keys/package.json" ]; then
   if step "Build pocketcode-keys.vsix" build_keys; then

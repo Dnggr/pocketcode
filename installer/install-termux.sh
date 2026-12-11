@@ -154,10 +154,11 @@ while IFS= read -r id; do
 done < <(grep -v '^[[:space:]]*\(#\|$\)' "$REPO/installer/extensions.txt" | tr -d '\r' | sed 's/[[:space:]]*$//')
 
 echo "== 5. Key row extension =="
-# Optional dependencies of the packaging tool are native binaries that do not build on Android
-# and are not needed to package.
+# The packaging tool (@vscode/vsce) pulls in a signing helper whose optional native binaries and
+# install script reject Android. Signing is only for publishing to a marketplace, not for a local
+# .vsix, so skip both.
 build_keys() {
-  (cd "$REPO/pocketcode-keys" && npm install --omit=optional --no-audit --no-fund && npm run package -- --out "$SHARE/pocketcode-keys.vsix")
+  (cd "$REPO/pocketcode-keys" && npm install --omit=optional --ignore-scripts --no-audit --no-fund && npm run package -- --out "$SHARE/pocketcode-keys.vsix")
 }
 if [ -f "$REPO/pocketcode-keys/package.json" ]; then
   if step "Build pocketcode-keys.vsix" build_keys; then
