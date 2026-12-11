@@ -25,9 +25,25 @@ pocketcode doctor
 pocketcode start
 ```
 
-4. Open `http://127.0.0.1:8080` in Chrome, then menu → **Add to Home screen**.
+4. Open `http://127.0.0.1:8080` in Chrome, then menu → **Add to Home screen**. Or use the launcher app below.
 
-The installer is still on the `claude/trusting-thompson-jlv1if` branch and has not been run on a real phone yet. Once it is merged, drop `-b claude/trusting-thompson-jlv1if` from the clone command.
+### Optional: the PocketCode launcher app (APK)
+
+A small app that gives PocketCode its own icon. Tap it and it asks Termux to start the IDE, then shows the IDE full screen. Output from your programs appears in the IDE's terminal inside the app. Web pages you build (Live Server previews) and outside links open in your phone's browser.
+
+It does **not** replace Termux: Android does not allow an app to run downloaded programs such as Python or Node from its own storage, so the IDE keeps running inside Termux.
+
+1. Finish the Termux install above first (the installer turns on the Termux setting the app needs).
+2. Download: **<https://github.com/dnggr/pocketcode/releases/download/apk-latest/pocketcode-launcher.apk>**
+3. Open the file and install it. On first start, allow "Run commands in Termux environment".
+
+Notes:
+- It is a debug-signed test build. If Android refuses to install a newer build over an older one, uninstall the old PocketCode app first. Your code lives in Termux and is not affected.
+- Security: the installer sets `allow-external-apps = true` in `~/.termux/termux.properties`. With it, an app can run commands in Termux, but only after you grant that app the Termux run-command permission. Do not grant it to apps you do not trust.
+- Source: `android/` on the `claude/trusting-thompson-jlv1if` branch, built by `.github/workflows/android-apk.yml` there.
+
+
+The installer is still on the `claude/trusting-thompson-jlv1if` branch. It has been run on one real phone (Android, arm64); the launcher app has not been tested on a device yet. Once the branch is merged, drop `-b claude/trusting-thompson-jlv1if` from the clone command.
 
 ---
 
