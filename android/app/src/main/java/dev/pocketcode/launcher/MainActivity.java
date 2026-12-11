@@ -2,6 +2,8 @@ package dev.pocketcode.launcher;
 
 import android.app.Activity;
 import android.content.ActivityNotFoundException;
+import android.content.ClipData;
+import android.content.ClipboardManager;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.net.Uri;
@@ -12,6 +14,7 @@ import android.os.Message;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
+import android.webkit.JavascriptInterface;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceError;
@@ -25,8 +28,11 @@ import android.widget.LinearLayout;
 import android.widget.ProgressBar;
 import android.widget.TextView;
 
+import java.io.ByteArrayOutputStream;
+import java.io.InputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
+import java.nio.charset.StandardCharsets;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
@@ -71,10 +77,13 @@ public class MainActivity extends Activity {
     /** Bumped whenever a new start attempt begins, so older polling loops stop. */
     private int attempt;
     private ValueCallback<Uri[]> fileCallback;
+    private ClipboardBridge clipboardBridge;
+    private String clipboardScript = "";
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        clipboardScript = readAsset("clipboard.js");
         buildLayout();
         start();
     }
@@ -82,6 +91,10 @@ public class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        // The clipboard may have changed while another app was in front.
+        if (clipboardBridge != null) {
+            clipboardBridge.invalidate();
+        }
         // Coming back to the app: if the IDE was killed in the background, start it again.
         if (ideShown) {
             final int mine = attempt;
@@ -344,6 +357,11 @@ public class MainActivity extends Activity {
         settings.setJavaScriptCanOpenWindowsAutomatically(true);
         web.setOverScrollMode(View.OVER_SCROLL_NEVER);
 
+        // Only the IDE on this device is ever loaded in this WebView (see isIde), so the bridge
+        // is not reachable by outside web pages.
+        clipboardBridge = new ClipboardBridge((ClipboardManager) getSystemService(CLIPBOARD_SERVICE));
+        web.addJavascriptInterface(clipboardBridge, "PocketCodeClipboard");
+
         web.setWebViewClient(new WebViewClient() {
             @Override
             public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
@@ -353,6 +371,17 @@ public class MainActivity extends Activity {
                 }
                 openInBrowser(uri);
                 return true;
+            }
+
+            @Override
+            public void onPageStarted(WebView view, String url, android.graphics.Bitmap favicon) {
+                injectClipboard(view);
+            }
+
+            @Override
+            public void onPageFinished(WebView view, String url) {
+                // Again, in case the page replaced its global objects while loading. The script is idempotent.
+                injectClipboard(view);
             }
 
             @Override
@@ -414,6 +443,82 @@ public class MainActivity extends Activity {
         if (requestCode == REQUEST_FILE && fileCallback != null) {
             fileCallback.onReceiveValue(WebChromeClient.FileChooserParams.parseResult(resultCode, data));
             fileCallback = null;
+        }
+    }
+
+    private void injectClipboard(WebView view) {
+        if (!clipboardScript.isEmpty()) {
+            view.evaluateJavascript(clipboardScript, null);
+        }
+    }
+
+    private String readAsset(String name) {
+        try (InputStream in = getAssets().open(name)) {
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            byte[] buffer = new byte[4096];
+            int read;
+            while ((read = in.read(buffer)) != -1) {
+                out.write(buffer, 0, read);
+            }
+            return new String(out.toByteArray(), StandardCharsets.UTF_8);
+        } catch (Exception e) {
+            return "";
+        }
+    }
+
+    /**
+     * Android's clipboard, exposed to the IDE page as window.PocketCodeClipboard.
+     *
+     * A WebView cannot grant a page clipboard-read permission, so the page's own
+     * navigator.clipboard.readText() always fails. assets/clipboard.js routes it here.
+     * The text is cached and only re-read after the clipboard changes, because the page may ask
+     * many times a minute and Android shows a "pasted from clipboard" notice on every real read.
+     */
+    private static final class ClipboardBridge {
+        private final ClipboardManager manager;
+        private volatile String cached = "";
+        private volatile boolean stale = true;
+
+        ClipboardBridge(ClipboardManager manager) {
+            this.manager = manager;
+            manager.addPrimaryClipChangedListener(this::invalidate);
+        }
+
+        void invalidate() {
+            stale = true;
+        }
+
+        @JavascriptInterface
+        public String readText() {
+            if (stale) {
+                String text = "";
+                try {
+                    ClipData clip = manager.getPrimaryClip();
+                    if (clip != null && clip.getItemCount() > 0) {
+                        CharSequence value = clip.getItemAt(0).getText();
+                        if (value != null) {
+                            text = value.toString();
+                        }
+                    }
+                } catch (RuntimeException e) {
+                    // Android refuses clipboard access while the app is not in front.
+                }
+                cached = text;
+                stale = false;
+            }
+            return cached;
+        }
+
+        @JavascriptInterface
+        public void writeText(String text) {
+            String value = text == null ? "" : text;
+            try {
+                manager.setPrimaryClip(ClipData.newPlainText("PocketCode", value));
+                cached = value;
+                stale = false;
+            } catch (RuntimeException e) {
+                // Nothing useful to do: the page's write simply has no effect.
+            }
         }
     }
 

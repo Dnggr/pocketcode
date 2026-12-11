@@ -4,14 +4,16 @@ A pre-configured, VS Code-style IDE for **practising coding fundamentals** that 
 
 It is not a new editor. It packages [code-server](https://github.com/coder/code-server) (the open-source VS Code core served to a browser) with the runtimes, extensions, settings, an on-screen key row, and AI tab autocomplete already set up.
 
-> **Status:** M1 to M4 built. M3 confirmed working on a real phone. Launcher APK written, **waiting for an on-phone test**. M5 and M6 not started. This README is the build spec. Section 12 tells the coding agent what to build and in what order.
+> **Status:** M1 to M6 built. M3 confirmed working on a real phone. **Waiting for on-device tests:** the launcher APK, the phone layout, the lite default on Android, and the Windows installer. This README is the build spec. Section 12 tells the coding agent what to build and in what order.
 >
 > | Milestone | State | Verified | Not verified |
 > |---|---|---|---|
 > | **M1** Linux installer, CLI, config | Done | Ubuntu 24.04 container: `install-linux.sh` exits 0 on a first and a repeat run; all 16 extension IDs exist on Open VSX and install; `pocketcode doctor` all PASS; `start` / `status` / `stop` work and `stop` leaves no process behind. | A truly fresh machine: Node.js, PostgreSQL and Redis were preinstalled in the test container, so the NodeSource step never ran. The unpinned `code-server.dev/install.sh` call (the test network blocks its "latest release" lookup, so code-server 4.150.0 was installed with the same script and an explicit version). `pocketcode update`. Non-root runs with `sudo`. WSL2. |
-> | **M2** `pocketcode-keys` | Done | Headless Chromium at 412 px wide against code-server 4.150.0: 35 checks covering every button in section 8 in both modes, page cycling, mode toggle, and the enable setting. Widest page (terminal) ends at 354 px. | Real touch input and the on-screen keyboard staying open after a tap (phone only). `✓` was checked against a test extension's suggestion, not against Continue (needs M6). `⇥` accepting an item from the IntelliSense list. Screens narrower than about 360 px. |
+> | **M2** `pocketcode-keys` | Done | Headless Chromium at 412 px wide against code-server 4.150.0: 35 checks covering every button in section 8 in both modes, page cycling, mode toggle, and the enable setting; re-run on a clean install, both with no terminal yet and with one left over. `✓` commits a real Continue suggestion (M6). Widest page (terminal) ends at 354 px. | Real touch input and the on-screen keyboard staying open after a tap (phone only). `⇥` accepting an item from the IntelliSense list. Screens narrower than about 360 px. |
 > | **M3** Termux installer + shim | Done | Run on a real phone (Android, arm64, Termux from F-Droid): packages, code-server, all extensions and the key row build installed after three fixes found there (code-server's bundled Node not linking, the packaging tool's install script and its secret scan failing on Android). The owner reported it works. | The full on-phone checklist (key row fit, keyboard staying open after a tap, `▶` running `hello.py`, stop/start) has not been reported item by item. The lite default and `pocketcode add` / `remove` have only run on Linux. |
 > | **M4** samples + troubleshooting | Done (started early, on request, while M3 is on the phone) | On Ubuntu 24.04, following only each file's comments: `hello.py`; `practice.sql` on SQLite (twice) and on PostgreSQL 16; `redis_basics.py` with and without Redis running; `tinydb_basics.py` (twice); Live Server serves `tailwind/index.html`. | Tailwind styling in a browser (the test network blocks the CDN). The Convex guide past the first `npm create convex` prompt (needs a Convex login). Every sample on Android. Troubleshooting entries for Android, Windows, Atlas and Ollama are written from documentation, not reproduced. |
+> | **M5** `install-windows.ps1` | Written, **never run on Windows** | PowerShell 7 parses it, and 13 logic checks pass against a simulated `wsl` command: WSL missing with and without administrator rights, no Ubuntu, Ubuntu without a user account, WSL 1 conversion, UTF-16 output, installer failure, branch option. The bash command it sends into Ubuntu is syntactically valid. | Everything on real Windows: `wsl --install`, the restart-and-re-run flow, Windows PowerShell 5.1, the sudo prompt, reaching the IDE from a Windows browser. |
+> | **M6** Continue config + docs | Done against a stand-in server | With `pocketcode add ai` and the shipped `continue-config.example.yaml` (only the IP changed): Continue 2.0.0 requested a completion over the Ollama protocol, the grey suggestion appeared in a Python file, and the key row's `✓` wrote it into the file. Also passes with browser clipboard permission denied when the launcher app's clipboard script is loaded. | A real Ollama server and a real model (the test network cannot download one; a small stand-in server returned a fixed completion). Option B (cloud API). The Android half of the clipboard bridge. |
 > | **Launcher APK** | Written, **not run on any device** | The Java type-checks against the Android 14 framework classes. The Termux settings step is idempotent. | Everything on a phone: install, the Termux permission prompt, starting the IDE through Termux, keyboard resizing, links opening in the browser. |
 >
 > Section 10 has settings beyond the original spec, added on request:
@@ -394,6 +396,10 @@ models:
 ```
 
 Check the provider's current pricing and free allowance before relying on it. Never commit the API key.
+
+### Clipboard permission
+
+Continue reads the clipboard before every suggestion and shows nothing when that is refused. In Chrome, tap **Allow** when the page asks for clipboard access. The launcher app handles this itself.
 
 ### Option C: no AI
 

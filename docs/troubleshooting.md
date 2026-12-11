@@ -249,6 +249,14 @@ AI autocomplete is not installed by default. Run `pocketcode add ai`, then reloa
 After that it still shows nothing until you choose a model. Edit `~/.continue/config.yaml` (section 9 of the
 main README). Without a model, Tab still completes from IntelliSense and snippets.
 
+**Still no grey suggestions, and a message says "Unable to read from the browser's clipboard"**
+Continue reads the clipboard before every suggestion and gives up when the browser refuses.
+
+- In Chrome: tap **Allow** when the page asks for clipboard access. If you dismissed it, tap the
+  lock or settings icon next to the address, open Site settings (Permissions), and allow Clipboard.
+- In the PocketCode launcher app: nothing to do, the app provides the clipboard itself. If you
+  still see the message, update the app to the latest build.
+
 **Ollama on my PC is not reachable from the phone**
 
 1. On the PC, start it with `OLLAMA_HOST=0.0.0.0 ollama serve`.
@@ -259,6 +267,23 @@ main README). Without a model, Tab still completes from IntelliSense and snippet
 ---
 
 ## Windows (WSL2)
+
+**Install**
+In PowerShell, from the folder that holds `install-windows.ps1`:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File install-windows.ps1
+```
+
+If WSL2 or Ubuntu is missing it installs them (run PowerShell as administrator for that), then
+asks you to restart Windows, create your Ubuntu username and password, and run it again.
+
+**"Ubuntu has no user account yet"**
+Open "Ubuntu" from the Start menu once and create the username and password it asks for. Then run
+the script again.
+
+**The IDE stops when I close the Ubuntu window**
+Windows shuts WSL down when nothing is using it. Keep the Ubuntu window open while you work.
 
 **The browser on Windows cannot open `http://127.0.0.1:8080`**
 Run `pocketcode status` inside the Ubuntu (WSL) terminal first. If it is running and the page
