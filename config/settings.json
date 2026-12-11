@@ -18,5 +18,7 @@
   "files.autoSave": "afterDelay",
   "python.terminal.activateEnvironment": true,
   "telemetry.telemetryLevel": "off",
+  "security.workspace.trust.enabled": false,
+  "workbench.secondarySideBar.defaultVisibility": "hidden",
   "pocketcode.keys.enabled": true
 }

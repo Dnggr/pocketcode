@@ -12,7 +12,7 @@ It is not a new editor. It packages [code-server](https://github.com/coder/code-
 > | **M2** `pocketcode-keys` | Done | Headless Chromium at 412 px wide against code-server 4.150.0: 35 checks covering every button in section 8 in both modes, page cycling, mode toggle, and the enable setting. Widest page (terminal) ends at 354 px. | Real touch input and the on-screen keyboard staying open after a tap (phone only). `✓` accepting a real AI suggestion (needs M6). Screens narrower than about 360 px. |
 > | **M3** Termux installer + shim | Written | `bash -n`, shellcheck, the shim under Node, the settings merge, and the key row build with `--omit=optional`. | Everything on a real phone. Nothing in `install-termux.sh` has run on Android. |
 >
-> Known gaps against section 4, left alone because section 10 fixes the settings: on first open the workspace-trust prompt appears and, until it is accepted, the "Restricted Mode" badge pushes the last key-row button off a phone screen; code-server 4.150 also opens a Chat side panel by default.
+> Section 10 has two settings beyond the original spec, added on request: workspace trust is off (no trust prompt, no "Restricted Mode" badge crowding the key row) and the Chat side panel starts hidden.
 
 ---
 
@@ -364,6 +364,8 @@ Skip the config. Tab still completes from IntelliSense (BasedPyright, TypeScript
   "files.autoSave": "afterDelay",
   "python.terminal.activateEnvironment": true,
   "telemetry.telemetryLevel": "off",
+  "security.workspace.trust.enabled": false,
+  "workbench.secondarySideBar.defaultVisibility": "hidden",
   "pocketcode.keys.enabled": true
 }
 ```
