@@ -4,13 +4,14 @@ A pre-configured, VS Code-style IDE for **practising coding fundamentals** that 
 
 It is not a new editor. It packages [code-server](https://github.com/coder/code-server) (the open-source VS Code core served to a browser) with the runtimes, extensions, settings, an on-screen key row, and AI tab autocomplete already set up.
 
-> **Status:** M1 and M2 built and tested. M3 written, **waiting for the on-phone checklist**. M4 to M6 not started. This README is the build spec. Section 12 tells the coding agent what to build and in what order.
+> **Status:** M1, M2 and M4 built and tested. M3 written, **waiting for the on-phone checklist**. M5 and M6 not started. This README is the build spec. Section 12 tells the coding agent what to build and in what order.
 >
 > | Milestone | State | Verified | Not verified |
 > |---|---|---|---|
 > | **M1** Linux installer, CLI, config | Done | Ubuntu 24.04 container: `install-linux.sh` exits 0 on a first and a repeat run; all 16 extension IDs exist on Open VSX and install; `pocketcode doctor` all PASS; `start` / `status` / `stop` work and `stop` leaves no process behind. | A truly fresh machine: Node.js, PostgreSQL and Redis were preinstalled in the test container, so the NodeSource step never ran. The unpinned `code-server.dev/install.sh` call (the test network blocks its "latest release" lookup, so code-server 4.150.0 was installed with the same script and an explicit version). `pocketcode update`. Non-root runs with `sudo`. WSL2. |
 > | **M2** `pocketcode-keys` | Done | Headless Chromium at 412 px wide against code-server 4.150.0: 35 checks covering every button in section 8 in both modes, page cycling, mode toggle, and the enable setting. Widest page (terminal) ends at 354 px. | Real touch input and the on-screen keyboard staying open after a tap (phone only). `✓` accepting a real AI suggestion (needs M6). Screens narrower than about 360 px. |
 > | **M3** Termux installer + shim | Written | `bash -n`, shellcheck, the shim under Node, the settings merge, and the key row build with `--omit=optional`. | Everything on a real phone. Nothing in `install-termux.sh` has run on Android. |
+> | **M4** samples + troubleshooting | Done (started early, on request, while M3 is on the phone) | On Ubuntu 24.04, following only each file's comments: `hello.py`; `practice.sql` on SQLite (twice) and on PostgreSQL 16; `redis_basics.py` with and without Redis running; `tinydb_basics.py` (twice); Live Server serves `tailwind/index.html`. | Tailwind styling in a browser (the test network blocks the CDN). The Convex guide past the first `npm create convex` prompt (needs a Convex login). Every sample on Android. Troubleshooting entries for Android, Windows, Atlas and Ollama are written from documentation, not reproduced. |
 >
 > Section 10 has two settings beyond the original spec, added on request: workspace trust is off (no trust prompt, no "Restricted Mode" badge crowding the key row) and the Chat side panel starts hidden.
 

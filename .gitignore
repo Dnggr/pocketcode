@@ -3,3 +3,5 @@ node_modules/
 out/
 *.vsix
 *.db
+dump.rdb
+practice_db.json

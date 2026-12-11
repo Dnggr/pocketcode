@@ -1,0 +1,56 @@
+<!doctype html>
+<!--
+  PocketCode sample: Tailwind CSS
+
+  How to view it:
+    1. Open this file in the editor.
+    2. Open the command palette (key row page 3, the ⌘ button) and run
+       "Live Server: Open with Live Server".
+    3. Your browser opens http://127.0.0.1:5500/ and reloads every time you save.
+       If the page does not open by itself, open that address in a new browser tab.
+
+  This page loads Tailwind from a CDN script, so there is no build step and it
+  needs internet. For a real project see docs/troubleshooting.md, "Tailwind".
+
+  Try it yourself:
+    1. Change bg-sky-600 on the button to bg-emerald-600.
+    2. Change sm:grid-cols-3 to sm:grid-cols-2 and widen the browser window.
+    3. Add a fourth card.
+-->
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>PocketCode Tailwind sample</title>
+    <script src="https://cdn.jsdelivr.net/npm/@tailwindcss/browser@4"></script>
+  </head>
+  <body class="min-h-screen bg-slate-100 text-slate-900">
+    <main class="mx-auto max-w-2xl p-6">
+      <h1 class="text-3xl font-bold tracking-tight">Hello, Tailwind</h1>
+      <p class="mt-2 text-slate-600">
+        Every style on this page comes from a class name. Edit one and save.
+      </p>
+
+      <div class="mt-6 grid gap-4 sm:grid-cols-3">
+        <div class="rounded-xl bg-white p-4 shadow">
+          <h2 class="font-semibold">Spacing</h2>
+          <p class="mt-1 text-sm text-slate-600">p-4, mt-6, gap-4</p>
+        </div>
+        <div class="rounded-xl bg-white p-4 shadow">
+          <h2 class="font-semibold">Colour</h2>
+          <p class="mt-1 text-sm text-slate-600">bg-white, text-slate-600</p>
+        </div>
+        <div class="rounded-xl bg-white p-4 shadow">
+          <h2 class="font-semibold">Layout</h2>
+          <p class="mt-1 text-sm text-slate-600">grid, sm:grid-cols-3</p>
+        </div>
+      </div>
+
+      <button
+        class="mt-6 rounded-lg bg-sky-600 px-4 py-2 font-medium text-white hover:bg-sky-700 active:scale-95"
+      >
+        A button
+      </button>
+    </main>
+  </body>
+</html>
