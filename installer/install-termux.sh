@@ -129,16 +129,18 @@ install_config() {
   fi
   cp "$src" "$dest"
 }
-# Android settings = repo settings + the Termux ruff binary (the bundled one cannot run here).
+# Android settings = repo settings + the phone layout overlay + the Termux ruff binary
+# (the extension's bundled ruff cannot run here).
 make_android_settings() {
   node -e '
     const fs = require("fs");
-    const s = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
-    s["ruff.path"] = [process.argv[2]];
-    fs.writeFileSync(process.argv[3], JSON.stringify(s, null, 2) + "\n");
-  ' "$REPO/config/settings.json" "$PREFIX/bin/ruff" "$SHARE/settings.android.json"
+    const read = (file) => JSON.parse(fs.readFileSync(file, "utf8"));
+    const s = Object.assign(read(process.argv[1]), read(process.argv[2]));
+    s["ruff.path"] = [process.argv[3]];
+    fs.writeFileSync(process.argv[4], JSON.stringify(s, null, 2) + "\n");
+  ' "$REPO/config/settings.json" "$REPO/config/settings.android.json" "$PREFIX/bin/ruff" "$SHARE/settings.android.json"
 }
-if step "ruff.path -> $PREFIX/bin/ruff" make_android_settings; then
+if step "phone layout + ruff.path -> $PREFIX/bin/ruff" make_android_settings; then
   step "settings.json" install_config "$SHARE/settings.android.json" "$CS_USER_DIR/settings.json" || true
 fi
 step "keybindings.json" install_config "$REPO/config/keybindings.json" "$CS_USER_DIR/keybindings.json" || true

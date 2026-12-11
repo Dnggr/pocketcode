@@ -2,7 +2,7 @@
   "name": "pocketcode-keys",
   "displayName": "PocketCode Keys",
   "description": "On-screen key row in the status bar for coding on a phone: Tab, Esc, arrows, symbols, and terminal control keys.",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "publisher": "pocketcode",
   "license": "MIT",
   "private": true,
@@ -62,6 +62,11 @@
             "/"
           ],
           "description": "Buttons on the Symbols page. Two characters separated by a space (like \"( )\") insert the pair and put the cursor between them."
+        },
+        "pocketcode.keys.phoneLayout": {
+          "type": "boolean",
+          "default": false,
+          "description": "One panel at a time, for phone screens: the side bar closes when a file or the terminal takes focus, and the Chat side bar is closed at startup. The Android installer turns this on."
         }
       }
     }

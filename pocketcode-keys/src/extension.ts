@@ -121,6 +121,21 @@ export function activate(context: vscode.ExtensionContext): void {
   const enabled = (): boolean =>
     vscode.workspace.getConfiguration("pocketcode.keys").get<boolean>("enabled", true);
 
+  // Tapping a status bar button can take focus; put it back where the keys should go.
+  const refocus = (): Promise<void> =>
+    tryCommand(mode === "terminal" ? "workbench.action.terminal.focus" : "workbench.action.focusActiveEditorGroup");
+
+  // Phone layout: a phone is too narrow for side bar + editor + panel next to each other,
+  // so whatever takes focus gets the whole screen.
+  const phoneLayout = (): boolean =>
+    vscode.workspace.getConfiguration("pocketcode.keys").get<boolean>("phoneLayout", false);
+  const closeSideBars = async (): Promise<void> => {
+    if (phoneLayout()) {
+      await tryCommand("workbench.action.closeSidebar");
+      await tryCommand("workbench.action.closeAuxiliaryBar");
+    }
+  };
+
   function currentButtons(): Button[] {
     const all = page === 2 ? symbolsPage() : page === 3 ? ACTIONS_PAGE : mode === "terminal" ? TERMINAL_PAGE_1 : EDITOR_PAGE_1;
     return all.filter((b) => b.internal === "nextPage" || b.internal === "toggleMode" || b[mode] !== undefined);
@@ -164,10 +179,6 @@ export function activate(context: vscode.ExtensionContext): void {
     render();
   }
 
-  // Tapping a status bar button can take focus; put it back where the keys should go.
-  const refocus = (): Promise<void> =>
-    tryCommand(mode === "terminal" ? "workbench.action.terminal.focus" : "workbench.action.focusActiveEditorGroup");
-
   async function runSteps(steps: Step[]): Promise<void> {
     await refocus();
     for (const [command, arg] of steps) {
@@ -199,6 +210,7 @@ export function activate(context: vscode.ExtensionContext): void {
       // Focus is put on the current mode's target first, so the toggle is predictable:
       // from the editor it shows and focuses the terminal, from the terminal it hides it.
       // Showing or hiding the panel fires no event, so switch the key row here.
+      await closeSideBars();
       await refocus();
       await tryCommand("workbench.action.terminal.toggleTerminal");
       setMode(mode === "editor" ? "terminal" : "editor");
@@ -221,11 +233,14 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.window.onDidChangeActiveTerminal((terminal) => {
       if (terminal) {
         setMode("terminal");
+        // Closing a side bar hands focus to the editor; give it back to the terminal.
+        void closeSideBars().then(() => (phoneLayout() && mode === "terminal" ? refocus() : undefined));
       }
     }),
     vscode.window.onDidChangeActiveTextEditor((editor) => {
       if (editor) {
         setMode("editor");
+        void closeSideBars();
       }
     }),
     vscode.workspace.onDidChangeConfiguration((event) => {
@@ -237,6 +252,10 @@ export function activate(context: vscode.ExtensionContext): void {
   );
 
   render();
+  if (phoneLayout()) {
+    // The Chat side bar can be left open by an earlier session; it has no use on a phone.
+    void tryCommand("workbench.action.closeAuxiliaryBar");
+  }
 }
 
 export function deactivate(): void {

@@ -18,6 +18,7 @@ It is not a new editor. It packages [code-server](https://github.com/coder/code-
 > - Workspace trust off (no trust prompt, no "Restricted Mode" badge crowding the key row); Chat side panel hidden.
 > - `chat.disableAIFeatures`: removes code-server's built-in Copilot/Chat UI and its two background processes (about 200 MB). Checked: grey suggestions from other extensions (Continue) still appear.
 > - `editor.inlineSuggest.keepOnBlur`: without it, tapping the key row's `✓` drops the grey suggestion before it can be accepted. Checked with a test extension: `✓` commits the suggestion.
+> - Android only (`config/settings.android.json`): the title bar's command center, layout buttons and back/forward arrows are hidden, and `pocketcode.keys.phoneLayout` is on. Found from a screenshot of a real phone where the editor was 68 px wide; checked at 412 px: editor 404 px wide after opening a file, key row and typing follow the terminal and back.
 > - Extension telemetry off, and a low-end-phone group: no extension auto-update, reduced motion, fewer file watchers, capped TypeScript server memory, no task auto-detection.
 
 ---
@@ -194,6 +195,7 @@ pocketcode/
 │  └─ android-cpus.js          # build-time fix for os.cpus() on Android
 ├─ config/
 │  ├─ settings.json            # copied to code-server User/settings.json
+│  ├─ settings.android.json    # phone layout overlay, merged in by install-termux.sh
 │  ├─ keybindings.json
 │  └─ continue-config.example.yaml
 ├─ pocketcode-keys/            # our VS Code extension (key row)
@@ -313,7 +315,8 @@ A normal VS Code extension. No webviews, no DOM patching.
 - **UI:** `vscode.window.createStatusBarItem` for each button, left-aligned, ordered by priority. Only the current page's buttons are shown.
 - **Activation:** `onStartupFinished`.
 - **State:** current page (1 to 3) and mode (`editor` or `terminal`), stored in `workspaceState`.
-- **Settings:** `pocketcode.keys.enabled` (boolean, default `true`), `pocketcode.keys.symbols` (string array, to customise page 2).
+- **Settings:** `pocketcode.keys.enabled` (boolean, default `true`), `pocketcode.keys.symbols` (string array, to customise page 2), `pocketcode.keys.phoneLayout` (boolean, default `false`; the Android installer turns it on).
+- **Phone layout:** with `pocketcode.keys.phoneLayout` on, the side bar closes whenever a file or the terminal takes focus, and the Chat side bar is closed at startup, so the editor and terminal get the full screen width.
 
 | Button | Editor mode | Terminal mode |
 |---|---|---|
