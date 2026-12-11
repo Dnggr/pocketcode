@@ -156,9 +156,11 @@ done < <(grep -v '^[[:space:]]*\(#\|$\)' "$REPO/installer/extensions.txt" | tr -
 echo "== 5. Key row extension =="
 # The packaging tool (@vscode/vsce) pulls in a signing helper whose optional native binaries and
 # install script reject Android. Signing is only for publishing to a marketplace, not for a local
-# .vsix, so skip both.
+# .vsix, so skip both. android-cpus.js works around os.cpus() being empty on Android, which
+# otherwise breaks the packaging tool's secret scan.
 build_keys() {
-  (cd "$REPO/pocketcode-keys" && npm install --omit=optional --ignore-scripts --no-audit --no-fund && npm run package -- --out "$SHARE/pocketcode-keys.vsix")
+  (cd "$REPO/pocketcode-keys" && npm install --omit=optional --ignore-scripts --no-audit --no-fund &&
+    NODE_OPTIONS="--require $REPO/installer/android-cpus.js" npm run package -- --out "$SHARE/pocketcode-keys.vsix")
 }
 if [ -f "$REPO/pocketcode-keys/package.json" ]; then
   if step "Build pocketcode-keys.vsix" build_keys; then
