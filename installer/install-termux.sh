@@ -193,7 +193,7 @@ write_cs_config() {
   local dest="$CS_CONFIG_DIR/config.yaml" tmp
   mkdir -p "$CS_CONFIG_DIR"
   tmp=$(mktemp)
-  printf 'bind-addr: 127.0.0.1:8080\nauth: none\ncert: false\n' >"$tmp"
+  printf 'bind-addr: 127.0.0.1:8080\nauth: none\ncert: false\ndisable-telemetry: true\ndisable-update-check: true\n' >"$tmp"
   if [ -f "$dest" ] && ! cmp -s "$tmp" "$dest"; then
     cp "$dest" "$dest.bak-$STAMP"
   fi

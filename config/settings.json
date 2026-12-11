@@ -20,5 +20,34 @@
   "telemetry.telemetryLevel": "off",
   "security.workspace.trust.enabled": false,
   "workbench.secondarySideBar.defaultVisibility": "hidden",
-  "pocketcode.keys.enabled": true
+  "pocketcode.keys.enabled": true,
+
+  "chat.disableAIFeatures": true,
+  "editor.inlineSuggest.keepOnBlur": true,
+
+  "continue.telemetryEnabled": false,
+  "mdb.sendTelemetry": false,
+  "database-client.telemetry.usesOnlineServices": false,
+
+  "extensions.autoUpdate": false,
+  "extensions.autoCheckUpdates": false,
+  "extensions.ignoreRecommendations": true,
+  "update.mode": "none",
+  "workbench.enableExperiments": false,
+  "workbench.reduceMotion": "on",
+  "editor.smoothScrolling": false,
+  "editor.cursorSmoothCaretAnimation": "off",
+  "editor.stickyScroll.enabled": false,
+  "editor.occurrencesHighlight": "off",
+  "files.watcherExclude": {
+    "**/.git/objects/**": true,
+    "**/node_modules/**": true,
+    "**/.venv/**": true,
+    "**/__pycache__/**": true
+  },
+  "search.exclude": { "**/node_modules": true, "**/.venv": true },
+  "typescript.tsserver.maxTsServerMemory": 1024,
+  "typescript.disableAutomaticTypeAcquisition": true,
+  "npm.autoDetect": "off",
+  "task.autoDetect": "off"
 }

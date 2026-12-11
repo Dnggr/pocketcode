@@ -13,7 +13,11 @@ It is not a new editor. It packages [code-server](https://github.com/coder/code-
 > | **M3** Termux installer + shim | Written | `bash -n`, shellcheck, the shim under Node, the settings merge, and the key row build with `--omit=optional`. | Everything on a real phone. Nothing in `install-termux.sh` has run on Android. |
 > | **M4** samples + troubleshooting | Done (started early, on request, while M3 is on the phone) | On Ubuntu 24.04, following only each file's comments: `hello.py`; `practice.sql` on SQLite (twice) and on PostgreSQL 16; `redis_basics.py` with and without Redis running; `tinydb_basics.py` (twice); Live Server serves `tailwind/index.html`. | Tailwind styling in a browser (the test network blocks the CDN). The Convex guide past the first `npm create convex` prompt (needs a Convex login). Every sample on Android. Troubleshooting entries for Android, Windows, Atlas and Ollama are written from documentation, not reproduced. |
 >
-> Section 10 has two settings beyond the original spec, added on request: workspace trust is off (no trust prompt, no "Restricted Mode" badge crowding the key row) and the Chat side panel starts hidden.
+> Section 10 has settings beyond the original spec, added on request:
+> - Workspace trust off (no trust prompt, no "Restricted Mode" badge crowding the key row); Chat side panel hidden.
+> - `chat.disableAIFeatures`: removes code-server's built-in Copilot/Chat UI and its two background processes (about 200 MB). Checked: grey suggestions from other extensions (Continue) still appear.
+> - `editor.inlineSuggest.keepOnBlur`: without it, tapping the key row's `✓` drops the grey suggestion before it can be accepted. Checked with a test extension: `✓` commits the suggestion.
+> - Extension telemetry off, and a low-end-phone group: no extension auto-update, reduced motion, fewer file watchers, capped TypeScript server memory, no task auto-detection.
 
 ---
 
@@ -390,7 +394,36 @@ Skip the config. Tab still completes from IntelliSense (BasedPyright, TypeScript
   "telemetry.telemetryLevel": "off",
   "security.workspace.trust.enabled": false,
   "workbench.secondarySideBar.defaultVisibility": "hidden",
-  "pocketcode.keys.enabled": true
+  "pocketcode.keys.enabled": true,
+
+  "chat.disableAIFeatures": true,
+  "editor.inlineSuggest.keepOnBlur": true,
+
+  "continue.telemetryEnabled": false,
+  "mdb.sendTelemetry": false,
+  "database-client.telemetry.usesOnlineServices": false,
+
+  "extensions.autoUpdate": false,
+  "extensions.autoCheckUpdates": false,
+  "extensions.ignoreRecommendations": true,
+  "update.mode": "none",
+  "workbench.enableExperiments": false,
+  "workbench.reduceMotion": "on",
+  "editor.smoothScrolling": false,
+  "editor.cursorSmoothCaretAnimation": "off",
+  "editor.stickyScroll.enabled": false,
+  "editor.occurrencesHighlight": "off",
+  "files.watcherExclude": {
+    "**/.git/objects/**": true,
+    "**/node_modules/**": true,
+    "**/.venv/**": true,
+    "**/__pycache__/**": true
+  },
+  "search.exclude": { "**/node_modules": true, "**/.venv": true },
+  "typescript.tsserver.maxTsServerMemory": 1024,
+  "typescript.disableAutomaticTypeAcquisition": true,
+  "npm.autoDetect": "off",
+  "task.autoDetect": "off"
 }
 ```
 
