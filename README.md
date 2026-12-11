@@ -1,2 +1,423 @@
-# pocketcode
-A pre-configured, VS Code-style IDE for practising coding fundamentals that runs in the browser on Android phones, Linux, and Windows
+# PocketCode (working name)
+
+A pre-configured, VS Code-style IDE for **practising coding fundamentals** that runs in the browser on **Android phones, Linux, and Windows**.
+
+It is not a new editor. It packages [code-server](https://github.com/coder/code-server) (the open-source VS Code core served to a browser) with the runtimes, extensions, settings, an on-screen key row, and AI tab autocomplete already set up.
+
+> **Status:** planning. This README is the build spec. Section 12 tells the coding agent what to build and in what order.
+
+---
+
+## 1. Scope
+
+### Languages and tools (v1)
+
+| In scope | Notes |
+|---|---|
+| **Python** | Run, lint, format, debug |
+| **SQL** | SQLite (zero setup) and PostgreSQL |
+| **NoSQL** | Redis and TinyDB locally; MongoDB through the Atlas cloud free tier |
+| **Convex** | Through `npx convex dev` against a cloud dev deployment (needs internet) |
+| **Tailwind CSS** | With class-name IntelliSense and live preview |
+
+**Required supporting stack** (cannot be removed): Node.js, JavaScript/TypeScript, HTML, CSS. Tailwind and Convex do not work without them, and VS Code supports them out of the box.
+
+### Features (v1)
+
+1. One-command install on Android (Termux), Linux, and Windows (WSL2).
+2. Built-in extension pack, installed automatically.
+3. Phone-friendly default settings.
+4. **On-screen key row** (Tab, Esc, arrows, symbols, terminal control keys), with the **Unexpected Keyboard** app as the documented fallback.
+5. **AI tab autocomplete** (grey inline suggestions, press Tab to accept).
+6. Installable from the phone's browser as a PWA (full screen, home-screen icon).
+
+### Out of scope
+
+- Docker.
+- iOS as a host.
+- Writing an editor from scratch.
+- Microsoft's extension marketplace, and the "VS Code" name or logo.
+- A single self-contained APK (see section 11).
+
+---
+
+## 2. Architecture
+
+```
+┌──────────────────── BROWSER (Chrome on phone, any browser on PC) ───────────────────┐
+│  VS Code workbench (PWA)                                                             │
+│   ├─ pocketcode-keys extension  → on-screen key row                                  │
+│   └─ Continue extension         → AI tab autocomplete                                │
+└───────────────────────────────────────▲──────────────────────────────────────────────┘
+                                        │ http://127.0.0.1:8080
+┌───────────────────────────────────────┴──────────────────────────────────────────────┐
+│ code-server                                                                          │
+│   ├─ extension host (extensions from Open VSX)                                       │
+│   ├─ integrated terminal (bash)                                                      │
+│   └─ runtimes: Python, Node.js, SQLite, PostgreSQL, Redis, git                       │
+└──────────────┬─────────────────────────────────────────────┬─────────────────────────┘
+               │ HTTPS (internet)                            │ HTTP (LAN / Tailscale / internet)
+   Convex cloud, MongoDB Atlas                    Autocomplete model (Ollama on a PC, or a cloud API)
+```
+
+| Platform | Where code-server runs | How you open it |
+|---|---|---|
+| Android | Termux (from F-Droid) | Chrome → `http://127.0.0.1:8080` → Add to Home screen |
+| Linux | Native | Any browser → `http://127.0.0.1:8080` |
+| Windows | Inside WSL2 (code-server has no native Windows build) | Any browser → `http://127.0.0.1:8080` |
+
+---
+
+## 3. Hard limits
+
+| Limit | Consequence |
+|---|---|
+| A phone cannot run a useful autocomplete model | AI autocomplete needs a model **somewhere else**: Ollama on your PC, or a cloud API key. Without one, you still get normal IntelliSense and snippets on Tab. |
+| A VS Code extension cannot draw custom UI over the editor | The key row lives in the **status bar** (bottom strip). It sends keys and commands but cannot act as a held-down Ctrl modifier. Unexpected Keyboard covers real Ctrl combos. |
+| Android is not Linux to code-server | Extensions refuse to install until the `android-as-linux.js` shim is loaded (section 6). |
+| Extensions that bundle Linux binaries do not run on Android | Ruff is the known case: install Ruff from Termux and point the extension at it (section 7). |
+| Tailwind v4 uses native binaries | May fail to install on Android. Fallback is Tailwind v3 or the Tailwind Play CDN script (section 7). |
+| MongoDB server has no Termux package | Use MongoDB Atlas free tier. Redis and TinyDB cover offline NoSQL practice. |
+| Convex needs internet | The dev deployment is in Convex's cloud. |
+| Android kills background apps | Run `termux-wake-lock` and disable battery optimisation for Termux. |
+| RAM | 6 GB or more recommended. 4 GB works for small files. |
+
+---
+
+## 4. Phone UI design
+
+Principles: the editor gets the most pixels, one panel at a time, everything reachable by thumb.
+
+### Editor (portrait)
+
+```
+┌──────────────────────────────────┐
+│ app.py                    ▶  ⋮   │  single tab + Run button
+├──────────────────────────────────┤
+│  1  def greet(name):             │
+│  2      return f"Hi {name}"      │
+│  3                               │
+│  4  for n in ["Ana", "Ben"]:     │
+│  5      print(greet(n))░░░░░░░░  │  ░ = grey AI suggestion, Tab accepts
+│                                  │
+├──────────────────────────────────┤
+│  📁    🔍    ⑂    🧩             │  activity bar (moved to bottom)
+├──────────────────────────────────┤
+│ ⇥  ✓  ←  ↓  ↑  →  ↶  ↷  ⌨  ⋯   │  key row (status bar), ⋯ = next page
+├──────────────────────────────────┤
+│        [ phone keyboard ]        │
+└──────────────────────────────────┘
+```
+
+### Key row pages
+
+| Page | Buttons |
+|---|---|
+| **1. Navigate** | `⇥` Tab · `✓` accept AI suggestion · `←` `↓` `↑` `→` · `↶` undo · `↷` redo · `⌨` mode (EDITOR/TERMINAL) · `⋯` next page |
+| **2. Symbols** | `( )` · `[ ]` · `{ }` · `" "` · `:` · `=` · `_` · `#` · `/` · `⋯` |
+| **3. Actions** | `Esc` · `💾` save · `▶` run file · `⌘` command palette · `//` toggle comment · `⇤` outdent · `>_` toggle terminal · `⋯` |
+| **Terminal mode** (replaces page 1) | `⇥` Tab · `^C` · `^D` · `^L` · `↑` `↓` history · `←` `→` · `Esc` · `⌨` mode · `⋯` |
+
+### Side panel and terminal
+
+- Side panel (Explorer, Search, Git, Extensions) opens over the editor and closes when a file is tapped.
+- Terminal opens as the bottom panel; maximise it with the panel's maximise button.
+- At tablet or desktop width the normal VS Code layout applies. The key row can be turned off with the setting `pocketcode.keys.enabled`.
+
+---
+
+## 5. Repository structure
+
+```
+pocketcode/
+├─ README.md
+├─ installer/
+│  ├─ install-termux.sh        # Android
+│  ├─ install-linux.sh         # Debian/Ubuntu, also used inside WSL2
+│  ├─ install-windows.ps1      # enables WSL2 + Ubuntu, then runs install-linux.sh
+│  ├─ extensions.txt           # one Open VSX extension ID per line
+│  └─ android-as-linux.js      # platform shim for Termux
+├─ config/
+│  ├─ settings.json            # copied to code-server User/settings.json
+│  ├─ keybindings.json
+│  └─ continue-config.example.yaml
+├─ pocketcode-keys/            # our VS Code extension (key row)
+│  ├─ package.json
+│  ├─ tsconfig.json
+│  └─ src/extension.ts
+├─ bin/
+│  └─ pocketcode               # start | stop | status | update | doctor
+├─ samples/                    # one runnable starter per language
+│  ├─ python/hello.py
+│  ├─ sql/practice.sql
+│  ├─ nosql/redis_basics.py
+│  ├─ nosql/tinydb_basics.py
+│  ├─ tailwind/index.html
+│  └─ convex/README.md
+└─ docs/
+   └─ troubleshooting.md
+```
+
+---
+
+## 6. Installer spec
+
+All three installers must be **idempotent** (safe to run twice) and must finish by printing the URL to open.
+
+### Common steps (every platform)
+
+1. Install packages (table below).
+2. Install code-server.
+3. Copy `config/settings.json` and `config/keybindings.json` into code-server's user data folder (`~/.local/share/code-server/User/`). Back up existing files first.
+4. Install every ID in `installer/extensions.txt` with `code-server --install-extension <id>`. Log failures and continue; print a summary at the end.
+5. Build `pocketcode-keys` into a `.vsix` and install it.
+6. Copy `config/continue-config.example.yaml` to `~/.continue/config.yaml` only if that file does not exist.
+7. Install `bin/pocketcode` onto the PATH.
+8. Write code-server config: bind `127.0.0.1:8080`, auth `none` (localhost only).
+
+### Packages
+
+| | Termux (`pkg install`) | Debian/Ubuntu (`apt install`) |
+|---|---|---|
+| Editor | `tur-repo`, then `code-server` | `curl -fsSL https://code-server.dev/install.sh \| sh` |
+| Python | `python`, `ruff` | `python3`, `python3-pip`, `python3-venv`; `pip install ruff` |
+| Node | `nodejs-lts` | Node.js LTS (NodeSource or nvm) |
+| SQL | `sqlite`, `postgresql` | `sqlite3`, `postgresql` |
+| NoSQL | `redis`; `pip install redis tinydb pymongo` | `redis-server`; `pip install redis tinydb pymongo` |
+| Tools | `git`, `ripgrep`, `openssh` | `git`, `ripgrep`, `curl` |
+
+### Android-only steps
+
+- Run `termux-setup-storage` and `termux-wake-lock`.
+- Start code-server with the platform shim so server-side extensions install:
+
+```bash
+# installer/android-as-linux.js
+Object.defineProperty(process, "platform", { get() { return "linux"; } });
+```
+
+```bash
+NODE_OPTIONS="--require $PREFIX/share/pocketcode/android-as-linux.js" code-server
+```
+
+- Add to the settings: `"ruff.path": ["/data/data/com.termux/files/usr/bin/ruff"]`.
+
+### Windows-only steps
+
+`install-windows.ps1` checks for WSL2, runs `wsl --install -d Ubuntu` if missing (tells the user to reboot and re-run), then runs `install-linux.sh` inside WSL.
+
+### `bin/pocketcode` commands
+
+| Command | Behaviour |
+|---|---|
+| `pocketcode start` | Start code-server in the background (with the shim on Android), print the URL |
+| `pocketcode stop` | Stop it |
+| `pocketcode status` | Running or not, port, version |
+| `pocketcode update` | Update code-server and reinstall extensions |
+| `pocketcode doctor` | Check each runtime and extension, print PASS/FAIL per item with the fix |
+
+---
+
+## 7. Language setup
+
+| Stack | Extensions (Open VSX IDs) | How to run | Sample |
+|---|---|---|---|
+| Python | `ms-python.python`, `ms-python.debugpy`, `detachhead.basedpyright`, `charliermarsh.ruff` | `python file.py` or the ▶ button | `samples/python/hello.py` |
+| SQL | `mtxr.sqltools`, `mtxr.sqltools-driver-sqlite`, `mtxr.sqltools-driver-pg` | `sqlite3 practice.db < practice.sql`, or run queries from SQLTools | `samples/sql/practice.sql` |
+| NoSQL | `cweijan.vscode-database-client2`, `mongodb.mongodb-vscode` | `redis-server &` then `python redis_basics.py`; TinyDB needs no server | `samples/nosql/` |
+| Convex | none needed (TypeScript is built in) | `npm create convex@latest`, then `npx convex dev` | `samples/convex/README.md` |
+| Tailwind | `bradlc.vscode-tailwindcss`, `ritwickdey.LiveServer` | Open `index.html` with Live Server | `samples/tailwind/index.html` |
+| General | `esbenp.prettier-vscode`, `usernamehw.errorlens`, `christian-kohler.path-intellisense`, `mikestead.dotenv`, `Continue.continue` | | |
+
+`installer/extensions.txt` is exactly the IDs above, one per line. Verify each on [open-vsx.org](https://open-vsx.org) and replace any that are missing.
+
+**Tailwind on Android:** the sample uses the Tailwind Play CDN `<script>` tag so it works with no build step. For a real project try `npm install tailwindcss @tailwindcss/cli`; if the native binary fails on Android, use `tailwindcss@3`.
+
+**NoSQL without internet:** Redis (key-value) and TinyDB (document store in a JSON file) run fully offline. MongoDB practice uses an Atlas free-tier connection string in `.env`.
+
+---
+
+## 8. Key row extension spec (`pocketcode-keys`)
+
+A normal VS Code extension. No webviews, no DOM patching.
+
+- **UI:** `vscode.window.createStatusBarItem` for each button, left-aligned, ordered by priority. Only the current page's buttons are shown.
+- **Activation:** `onStartupFinished`.
+- **State:** current page (1 to 3) and mode (`editor` or `terminal`), stored in `workspaceState`.
+- **Settings:** `pocketcode.keys.enabled` (boolean, default `true`), `pocketcode.keys.symbols` (string array, to customise page 2).
+
+| Button | Editor mode | Terminal mode |
+|---|---|---|
+| Tab | command `tab` | `sendSequence` `\t` |
+| ✓ | `editor.action.inlineSuggest.commit` | hidden |
+| ← ↓ ↑ → | `cursorLeft`, `cursorDown`, `cursorUp`, `cursorRight` | `sendSequence` `\u001b[D`, `\u001b[B`, `\u001b[A`, `\u001b[C` |
+| Undo / Redo | `undo`, `redo` | hidden |
+| Esc | `hideSuggestWidget`, `editor.action.inlineSuggest.hide`, `cancelSelection`, `closeFindWidget` (run all) | `sendSequence` `\u001b` |
+| ^C ^D ^L | hidden | `sendSequence` `\u0003`, `\u0004`, `\u000c` |
+| Symbols | command `type` with `{ "text": "<symbol>" }`; pairs like `( )` insert both and move the cursor between them | `sendSequence` with the symbol |
+| Save | `workbench.action.files.save` | same |
+| Run | `python.execInTerminal` for `.py`; otherwise `workbench.action.debug.run` | hidden |
+| Palette | `workbench.action.showCommands` | same |
+| Comment | `editor.action.commentLine` | hidden |
+| Outdent | `outdent` | hidden |
+| Terminal | `workbench.action.terminal.toggleTerminal` | same |
+| ⌨ mode | toggle mode; also switch automatically on `window.onDidChangeActiveTerminal` and `window.onDidChangeActiveTextEditor` | same |
+| ⋯ | next page | next page |
+
+Terminal sequences are sent with `workbench.action.terminal.sendSequence` and `{ "text": "..." }`.
+
+### Fallback: Unexpected Keyboard
+
+The status-bar key row cannot hold Ctrl as a modifier. For real shortcuts (Ctrl+S, Ctrl+P, Ctrl+Shift+P, Ctrl+/), install **Unexpected Keyboard** from F-Droid or Play Store. It has Tab, Esc, Ctrl, Alt, and arrows on swipe gestures. `install-termux.sh` must print this recommendation at the end, and `docs/troubleshooting.md` must cover it. A Bluetooth keyboard also works with no setup.
+
+---
+
+## 9. AI tab autocomplete
+
+Provided by the open-source **Continue** extension (`Continue.continue`). It shows grey inline code as you type; **Tab** (or the `✓` key-row button) accepts it, **Esc** dismisses it.
+
+Continue needs a model. Pick one and edit `~/.continue/config.yaml`.
+
+### Option A: Ollama on your own PC (free, private, works on home Wi-Fi)
+
+On the PC:
+
+```bash
+ollama pull qwen2.5-coder:1.5b
+OLLAMA_HOST=0.0.0.0 ollama serve
+```
+
+`~/.continue/config.yaml` on the device running PocketCode:
+
+```yaml
+name: PocketCode
+version: 1.0.0
+schema: v1
+
+models:
+  - name: Autocomplete (PC Ollama)
+    provider: ollama
+    model: qwen2.5-coder:1.5b
+    apiBase: http://192.168.1.50:11434   # your PC's LAN or Tailscale IP
+    roles:
+      - autocomplete
+```
+
+When PocketCode runs on the same PC as Ollama, use `apiBase: http://127.0.0.1:11434`.
+
+### Option B: cloud API (works anywhere with internet)
+
+```yaml
+name: PocketCode
+version: 1.0.0
+schema: v1
+
+models:
+  - name: Autocomplete (Codestral)
+    provider: mistral
+    model: codestral-latest
+    apiKey: YOUR_API_KEY
+    roles:
+      - autocomplete
+```
+
+Check the provider's current pricing and free allowance before relying on it. Never commit the API key.
+
+### Option C: no AI
+
+Skip the config. Tab still completes from IntelliSense (BasedPyright, TypeScript, Tailwind) and snippets.
+
+`config/continue-config.example.yaml` ships Option A with a placeholder IP and Option B commented out.
+
+**For learning:** autocomplete writes code you have not yet learned to write. Toggle it off from the Continue status-bar item when drilling fundamentals.
+
+---
+
+## 10. Default settings (`config/settings.json`)
+
+```json
+{
+  "workbench.activityBar.location": "bottom",
+  "workbench.editor.showTabs": "single",
+  "workbench.startupEditor": "none",
+  "workbench.colorTheme": "Default Dark Modern",
+  "breadcrumbs.enabled": false,
+  "editor.minimap.enabled": false,
+  "editor.wordWrap": "on",
+  "editor.fontSize": 14,
+  "editor.glyphMargin": false,
+  "editor.folding": false,
+  "editor.inlineSuggest.enabled": true,
+  "editor.tabCompletion": "on",
+  "editor.formatOnSave": true,
+  "editor.defaultFormatter": "esbenp.prettier-vscode",
+  "[python]": { "editor.defaultFormatter": "charliermarsh.ruff" },
+  "terminal.integrated.fontSize": 13,
+  "files.autoSave": "afterDelay",
+  "python.terminal.activateEnvironment": true,
+  "telemetry.telemetryLevel": "off",
+  "pocketcode.keys.enabled": true
+}
+```
+
+---
+
+## 11. Roadmap
+
+| Milestone | Deliverable | Acceptance test |
+|---|---|---|
+| **M1** | `installer/install-linux.sh`, `extensions.txt`, `config/`, `bin/pocketcode` | Fresh Ubuntu: one command, then `pocketcode doctor` is all PASS |
+| **M2** | `pocketcode-keys` extension | Every button in section 8 works in both modes; pages cycle; setting disables it |
+| **M3** | `install-termux.sh` + shim | Fresh Termux on a real phone: one command, IDE opens in Chrome, extensions installed, `hello.py` runs |
+| **M4** | `samples/` + `docs/troubleshooting.md` | Each sample runs by following only its own comments |
+| **M5** | `install-windows.ps1` | Fresh Windows 11: script, reboot if asked, re-run, IDE opens |
+| **M6** | Continue config + docs | Grey suggestion appears in `hello.py` with Option A; Tab accepts it |
+| **Later** | Android launcher APK (starts Termux server, opens the PWA); Tauri desktop window | Not part of v1 |
+
+A single APK with Linux bundled inside is deliberately excluded: Android blocks apps from running downloaded binaries, which is why Termux itself is distributed outside the normal Play Store rules.
+
+---
+
+## 12. Instructions for the coding agent
+
+1. Build milestones **in order**, M1 to M6. Finish and self-test one before starting the next.
+2. Everything in sections 5 to 10 is the spec. Do not add features, frameworks, or dependencies that are not listed.
+3. Shell scripts: `bash`, `set -euo pipefail`, idempotent, no `sudo` in Termux, clear `[ OK ]` / `[FAIL]` output per step.
+4. `pocketcode-keys`: TypeScript, VS Code Extension API only, zero runtime dependencies, packaged with `@vscode/vsce`.
+5. Android cannot be tested from a PC. For M3, write the script, then give the user an exact checklist to run on the phone and wait for the results before changing anything.
+6. Verify every extension ID in `extensions.txt` against open-vsx.org. If one is missing, propose a replacement instead of silently dropping it.
+7. Never write real API keys or IP addresses into the repo. Use placeholders.
+8. After each milestone, update the Status line at the top of this README and list what was verified and what was not.
+
+---
+
+## 13. Quick manual start (before anything is built)
+
+Android (Termux from F-Droid):
+
+```bash
+pkg update -y && pkg upgrade -y
+pkg install -y tur-repo
+pkg install -y code-server python nodejs-lts git ripgrep sqlite postgresql redis ruff
+termux-wake-lock
+echo 'Object.defineProperty(process,"platform",{get(){return "linux"}})' > ~/android-as-linux.js
+NODE_OPTIONS="--require $HOME/android-as-linux.js" code-server --bind-addr 127.0.0.1:8080 --auth none
+```
+
+Open `http://127.0.0.1:8080` in Chrome → menu → **Add to Home screen**. Install Unexpected Keyboard for Tab, Ctrl, and arrows.
+
+Linux or WSL2:
+
+```bash
+curl -fsSL https://code-server.dev/install.sh | sh
+code-server --bind-addr 127.0.0.1:8080 --auth none
+```
+
+---
+
+## 14. Security and licensing
+
+- Bind to `127.0.0.1` only. `--auth none` is acceptable only on localhost. Anyone who can reach the port gets a shell.
+- Keep secrets in `.env` and keep `.env` in `.gitignore`.
+- code-server and Code - OSS are MIT licensed. Extensions come from Open VSX only; each keeps its own licence.
+- Do not use the "Visual Studio Code" name or logo.
