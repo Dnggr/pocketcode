@@ -8,6 +8,29 @@ It is not a new editor. It packages [code-server](https://github.com/coder/code-
 
 ---
 
+## Install on an Android phone
+
+PocketCode has no APK of its own. It runs inside **Termux**, which you install once:
+
+1. Download the Termux APK from F-Droid: **<https://f-droid.org/packages/com.termux/>** (scroll to "Download APK"). Or from the Termux project's own releases: <https://github.com/termux/termux-app/releases> (pick the `arm64-v8a` file for most phones).
+   Do **not** use the Play Store version. It is outdated and the installer will fail.
+2. Open the downloaded file and allow your browser to install apps when Android asks.
+3. Open Termux and paste:
+
+```bash
+pkg update -y && pkg install -y git
+git clone -b claude/trusting-thompson-jlv1if https://github.com/dnggr/pocketcode.git
+bash pocketcode/installer/install-termux.sh
+pocketcode doctor
+pocketcode start
+```
+
+4. Open `http://127.0.0.1:8080` in Chrome, then menu → **Add to Home screen**.
+
+The installer is still on the `claude/trusting-thompson-jlv1if` branch and has not been run on a real phone yet. Once it is merged, drop `-b claude/trusting-thompson-jlv1if` from the clone command.
+
+---
+
 ## 1. Scope
 
 ### Languages and tools (v1)
