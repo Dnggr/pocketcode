@@ -4,7 +4,7 @@ A pre-configured, VS Code-style IDE for **practising coding fundamentals** that 
 
 It is not a new editor. It packages [code-server](https://github.com/coder/code-server) (the open-source VS Code core served to a browser) with the runtimes, extensions, settings, an on-screen key row, and AI tab autocomplete already set up.
 
-> **Status:** M1 to M6 built. M3 confirmed working on a real phone. **Waiting for on-device tests:** the launcher APK, the phone layout, the lite default on Android, and the Windows installer. This README is the build spec. Section 12 tells the coding agent what to build and in what order.
+> **Status:** M1 to M6 built. M3 confirmed working on a real phone. **PocketCode Lite** (a light phone-first editor, added on request) is built and is what the launcher app now opens. **Waiting for on-device tests:** PocketCode Lite, the launcher APK, the phone layout of the full IDE, and the Windows installer. This README is the build spec. Section 12 tells the coding agent what to build and in what order.
 >
 > | Milestone | State | Verified | Not verified |
 > |---|---|---|---|
@@ -14,6 +14,7 @@ It is not a new editor. It packages [code-server](https://github.com/coder/code-
 > | **M4** samples + troubleshooting | Done (started early, on request, while M3 is on the phone) | On Ubuntu 24.04, following only each file's comments: `hello.py`; `practice.sql` on SQLite (twice) and on PostgreSQL 16; `redis_basics.py` with and without Redis running; `tinydb_basics.py` (twice); Live Server serves `tailwind/index.html`. | Tailwind styling in a browser (the test network blocks the CDN). The Convex guide past the first `npm create convex` prompt (needs a Convex login). Every sample on Android. Troubleshooting entries for Android, Windows, Atlas and Ollama are written from documentation, not reproduced. |
 > | **M5** `install-windows.ps1` | Written, **never run on Windows** | PowerShell 7 parses it, and 15 logic checks pass against a simulated `wsl` command: WSL missing with and without administrator rights, no Ubuntu (installed without administrator rights), Ubuntu without a user account, WSL 1 conversion, UTF-16 output, installer failure, branch option. The bash command it sends into Ubuntu is syntactically valid. | Everything on real Windows: `wsl --install`, the restart-and-re-run flow, Windows PowerShell 5.1, the sudo prompt, whether `wsl.exe` output and prompts show in the console, reaching the IDE from a Windows browser. |
 > | **M6** Continue config + docs | Done against a stand-in server | With `pocketcode add ai` and the shipped `continue-config.example.yaml` (only the IP changed): Continue 2.0.0 requested a completion over the Ollama protocol, the grey suggestion appeared in a Python file, and the key row's `✓` wrote it into the file. Also passes with browser clipboard permission denied when the launcher app's clipboard script is loaded. | A real Ollama server and a real model (the test network cannot download one; a small stand-in server returned a fixed completion). Option B (cloud API). The Android half of the clipboard bridge. |
+> | **PocketCode Lite** (`lite/`, added on request) | Done on Linux, **not run on a phone** | Chromium emulating a 393 px phone with touch, 28 checks: open/edit/autosave, tabs restored after reload, key row types without taking focus, run Python with keyboard input, Stop, error exit codes, SQL result tables and SQL errors, JavaScript, HTML opening in a separate tab that cannot call the editor's API, new/rename/delete, package install from the list (pip), Python completion with jedi, menu → full IDE. Requests from other sites, other Host names and paths outside the projects folder are refused. Server memory when idle: about 22 MB (the full IDE measured about 1,115 MB). | Everything on Android: the on-screen keyboard staying open on key taps, the layout above the keyboard, `pkg install python-*` for compiled packages, C++ (C was checked on Linux), speed on a low-end phone. |
 > | **Launcher APK** | Written, **not run on any device** | The Java type-checks against the Android 14 framework classes. The Termux settings step is idempotent. | Everything on a phone: install, the Termux permission prompt, starting the IDE through Termux, keyboard resizing, links opening in the browser, recovery after Android kills the page to free memory. |
 >
 > Section 10 has settings beyond the original spec, added on request:
@@ -39,14 +40,30 @@ pkg update -y && pkg install -y git
 git clone -b claude/trusting-thompson-jlv1if https://github.com/dnggr/pocketcode.git
 bash pocketcode/installer/install-termux.sh
 pocketcode doctor
-pocketcode start
+pocketcode lite
 ```
 
-4. Open `http://127.0.0.1:8080` in Chrome, then menu → **Add to Home screen**. Or use the launcher app below.
+4. Open `http://127.0.0.1:8081` in Chrome, then menu → **Add to Home screen**. Or use the launcher app below.
+
+### Two editors: PocketCode Lite and the full IDE
+
+| | PocketCode Lite | Full IDE |
+|---|---|---|
+| Start | `pocketcode lite` → `http://127.0.0.1:8081` | `pocketcode start` → `http://127.0.0.1:8080` |
+| What it is | Our own small editor, made for a phone screen | code-server (VS Code in the browser) |
+| Memory | about 22 MB for the server | about 1.1 GB |
+| Best for | Low-end phones, quick practice | Debugger, extensions, big projects |
+
+PocketCode Lite has: tabs, syntax colours, autocomplete, a key row above the keyboard, a **Run** button, an output panel where you can type input for your program, and a files drawer. Your files live in `~/projects`.
+
+- **Run** works for `.py`, `.js`, `.sh`, `.c`, `.cpp` and `.sql`. `.html` opens in your phone's browser.
+- **SQL**: a `.sql` file runs on a SQLite database file next to it with the same name (`shop.sql` → `shop.db`). Results show as tables.
+- **Python packages** (menu → Python packages): install any package on pypi.org by name, or tap one from the list of popular ones. On Android, packages that need compiling (numpy, pandas...) are installed from Termux's own `python-*` packages when Termux has them. Install `jedi` there for smarter Python autocomplete.
+- **Menu → Open the full IDE** starts code-server and switches to it. In the app, Back returns to PocketCode Lite.
 
 ### Optional: the PocketCode launcher app (APK)
 
-A small app that gives PocketCode its own icon. Tap it and it asks Termux to start the IDE, then shows the IDE full screen. Output from your programs appears in the IDE's terminal inside the app. Web pages you build (Live Server previews) and outside links open in your phone's browser.
+A small app that gives PocketCode its own icon. Tap it and it asks Termux to start PocketCode Lite, then shows it full screen. Output from your programs appears in the output panel inside the app. Web pages you build and outside links open in your phone's browser. The full IDE is one menu item away.
 
 It does **not** replace Termux: Android does not allow an app to run downloaded programs such as Python or Node from its own storage, so the IDE keeps running inside Termux.
 
@@ -205,8 +222,11 @@ pocketcode/
 │  ├─ tsconfig.json
 │  └─ src/extension.ts
 ├─ bin/
-│  └─ pocketcode               # start | stop | status | update | doctor | add | remove
-├─ android/                    # launcher app: starts the IDE through Termux, shows it in a WebView
+│  └─ pocketcode               # lite | start | stop | status | update | doctor | add | remove
+├─ lite/                       # PocketCode Lite: the light phone-first editor
+│  ├─ server.py                # Python standard library only: files, run, SQL, pip
+│  └─ web/                     # the page: index.html, app.js, app.css, vendor/ (CodeMirror 5, MIT)
+├─ android/                    # launcher app: starts PocketCode Lite through Termux, shows it in a WebView
 ├─ .github/workflows/
 │  └─ android-apk.yml          # builds the launcher APK and publishes the apk-latest pre-release
 ├─ samples/                    # one runnable starter per language
@@ -272,8 +292,9 @@ NODE_OPTIONS="--require $PREFIX/share/pocketcode/android-as-linux.js" code-serve
 
 | Command | Behaviour |
 |---|---|
+| `pocketcode lite` | Start PocketCode Lite in the background, print the URL (`http://127.0.0.1:8081`) |
 | `pocketcode start` | Start code-server in the background (with the shim on Android), print the URL |
-| `pocketcode stop` | Stop it |
+| `pocketcode stop` | Stop both |
 | `pocketcode status` | Running or not, port, version |
 | `pocketcode update` | Update code-server and reinstall extensions |
 | `pocketcode doctor` | Check each runtime and extension, print PASS/FAIL per item with the fix |
@@ -531,3 +552,5 @@ code-server --bind-addr 127.0.0.1:8080 --auth none
 - Keep secrets in `.env` and keep `.env` in `.gitignore`.
 - code-server and Code - OSS are MIT licensed. Extensions come from Open VSX only; each keeps its own licence.
 - Do not use the "Visual Studio Code" name or logo.
+- PocketCode Lite also listens on `127.0.0.1` only and has no password. It refuses requests that come from web pages on other sites, and it serves your own HTML files sandboxed so their scripts cannot call the editor. Other apps on the same device can still reach it, exactly like the full IDE.
+- PocketCode Lite's editor component is CodeMirror 5 (MIT), vendored in `lite/web/vendor/` with its licence.

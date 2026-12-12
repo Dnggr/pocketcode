@@ -155,6 +155,10 @@ echo "== 7. pocketcode command =="
 install_cli() {
   install -m 755 "$REPO/bin/pocketcode" "$BIN_DIR/pocketcode"
   cp "$REPO/installer/extensions.txt" "$REPO/installer/extensions-db.txt" "$REPO/installer/extensions-ai.txt" "$SHARE/"
+  # PocketCode Lite (the small phone-first editor) and the samples it copies on first start.
+  mkdir -p "$SHARE/lite" "$SHARE/samples"
+  cp -R "$REPO/lite/." "$SHARE/lite/"
+  cp -R "$REPO/samples/." "$SHARE/samples/"
 }
 step "pocketcode -> $BIN_DIR/pocketcode" install_cli || true
 
@@ -194,8 +198,8 @@ echo
 echo "Next:"
 echo "  1. Open a new terminal (or run: source ~/.bashrc)"
 echo "  2. pocketcode doctor"
-echo "  3. pocketcode start"
-echo "  4. Open http://127.0.0.1:8080"
+echo "  3. Light editor:  pocketcode lite    then open http://127.0.0.1:8081"
+echo "     Full IDE:      pocketcode start   then open http://127.0.0.1:8080"
 
 if [ "${#FAILED[@]}" -gt 0 ] || [ "${#EXT_FAILED[@]}" -gt 0 ]; then
   exit 1

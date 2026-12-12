@@ -6,6 +6,6 @@
     <string name="open_termux">Open Termux</string>
     <string name="no_termux">Termux is not installed.\n\nPocketCode runs inside Termux. Install Termux from F-Droid, run the PocketCode installer in it, then open this app again.</string>
     <string name="no_permission">PocketCode needs permission to run commands in Termux.\n\nTap Try again and choose Allow. If Android does not ask, open Settings → Apps → PocketCode → Permissions → Additional permissions, and allow "Run commands in Termux environment".</string>
-    <string name="not_started">The IDE did not start.\n\n1. Open Termux and run:\n   pocketcode start\n\n2. If that works but this app still cannot start it by itself, run the PocketCode installer again in Termux. It turns on the Termux setting "allow-external-apps" that this app needs.\n\n3. Then tap Try again.</string>
-    <string name="cannot_ask_termux">Termux refused the start request.\n\nOpen Termux once, run:\n   pocketcode start\n\nthen tap Try again.</string>
+    <string name="not_started">PocketCode did not start.\n\n1. Open Termux and run:\n   pocketcode lite\n\n   If it says the command or the editor is missing, run the PocketCode installer again:\n   cd ~/pocketcode &amp;&amp; git pull &amp;&amp; bash installer/install-termux.sh\n\n2. If that works but this app still cannot start it by itself, run the PocketCode installer again in Termux. It turns on the Termux setting "allow-external-apps" that this app needs.\n\n3. Then tap Try again.</string>
+    <string name="cannot_ask_termux">Termux refused the start request.\n\nOpen Termux once, run:\n   pocketcode lite\n\nthen tap Try again.</string>
 </resources>

@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, interactive-widget=resizes-content">
+<meta name="theme-color" content="#11161c">
+<title>PocketCode Lite</title>
+<link rel="stylesheet" href="/static/vendor/codemirror.css">
+<link rel="stylesheet" href="/static/vendor/show-hint.css">
+<link rel="stylesheet" href="/static/app.css">
+</head>
+<body>
+<div id="app">
+  <header id="bar">
+    <button id="btn-files" class="icon" aria-label="Files">&#9776;</button>
+    <div id="title">PocketCode</div>
+    <button id="btn-output" class="icon" aria-label="Output">&gt;_</button>
+    <button id="btn-run" class="run" aria-label="Run">&#9654;</button>
+    <button id="btn-menu" class="icon" aria-label="Menu">&#8942;</button>
+  </header>
+  <nav id="tabs"></nav>
+  <main id="editor-wrap">
+    <div id="empty">
+      <p class="big">No file open</p>
+      <p>Tap <b>&#9776;</b> to pick a file, or</p>
+      <button id="empty-new" class="primary">New file</button>
+    </div>
+    <div id="editor"></div>
+  </main>
+  <section id="output" hidden>
+    <div id="out-bar">
+      <span id="out-title">Output</span>
+      <span id="out-status"></span>
+      <button id="out-stop" class="small danger" hidden>Stop</button>
+      <button id="out-clear" class="small">Clear</button>
+      <button id="out-size" class="small" aria-label="Bigger">&#8597;</button>
+      <button id="out-close" class="small" aria-label="Close">&#10005;</button>
+    </div>
+    <div id="out-body"></div>
+    <form id="out-input" hidden>
+      <input id="stdin" type="text" placeholder="Type input for the program, then Send" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false">
+      <button class="small primary">Send</button>
+    </form>
+  </section>
+  <div id="keys"></div>
+</div>
+
+<div id="shade" hidden></div>
+
+<aside id="drawer" hidden>
+  <div class="sheet-bar">
+    <button id="dir-up" class="icon" aria-label="Up">&#8593;</button>
+    <div id="dir-path">projects</div>
+    <button id="drawer-close" class="icon" aria-label="Close">&#10005;</button>
+  </div>
+  <div class="row-buttons">
+    <button id="new-file" class="small primary">+ File</button>
+    <button id="new-folder" class="small">+ Folder</button>
+  </div>
+  <div id="file-list"></div>
+</aside>
+
+<div id="menu" hidden></div>
+
+<section id="packages" hidden>
+  <div class="sheet-bar">
+    <div class="sheet-title">Python packages</div>
+    <button id="packages-close" class="icon" aria-label="Close">&#10005;</button>
+  </div>
+  <form id="pip-form">
+    <input id="pip-name" type="text" placeholder="Any package on PyPI, e.g. requests" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false">
+    <button class="small primary">Install</button>
+  </form>
+  <p class="hint" id="pip-hint">Any package on pypi.org can be installed by name. Packages that need compiling (some data-science ones) may fail on a phone.</p>
+  <div class="seg">
+    <button id="seg-popular" class="on">Popular</button>
+    <button id="seg-installed">Installed</button>
+  </div>
+  <div id="package-list"></div>
+</section>
+
+<div id="dialog" hidden>
+  <form id="dialog-box">
+    <div id="dialog-title"></div>
+    <input id="dialog-input" type="text" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false">
+    <div class="dialog-buttons">
+      <button type="button" id="dialog-cancel" class="small">Cancel</button>
+      <button id="dialog-ok" class="small primary">OK</button>
+    </div>
+  </form>
+</div>
+
+<div id="toast" hidden></div>
+
+<script src="/static/vendor/codemirror-bundle.js"></script>
+<script src="/static/app.js"></script>
+</body>
+</html>

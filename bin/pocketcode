@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# pocketcode: start | stop | status | update | doctor
+# pocketcode: lite | start | stop | status | update | doctor | add | remove
 set -euo pipefail
 
 export PATH="$HOME/.local/bin:$PATH"
@@ -17,6 +17,11 @@ fi
 RUN_DIR="$HOME/.local/state/pocketcode"
 PID_FILE="$RUN_DIR/code-server.pid"
 LOG_FILE="$RUN_DIR/code-server.log"
+# PocketCode Lite: the small phone-first editor (lite/server.py).
+LITE_DIR="$SHARE/lite"
+LITE_PID_FILE="$RUN_DIR/lite.pid"
+LITE_LOG_FILE="$RUN_DIR/lite.log"
+LITE_PORT="${POCKETCODE_LITE_PORT:-8081}"
 CS_CONFIG="$HOME/.config/code-server/config.yaml"
 CS_USER_DIR="$HOME/.local/share/code-server/User"
 EXT_LIST="$SHARE/extensions.txt"
@@ -64,10 +69,12 @@ url() { echo "http://$(bind_addr)"; }
 
 # True only when the saved process ID is alive AND still belongs to PocketCode. The PID file
 # survives a reboot, after which the same number can belong to any other program.
-is_running() {
-  [ -f "$PID_FILE" ] || return 1
+is_running() { pid_alive "$PID_FILE"; }
+lite_running() { pid_alive "$LITE_PID_FILE"; }
+pid_alive() { # pid_alive <pid-file>
+  [ -f "$1" ] || return 1
   local pid cmdline
-  pid=$(cat "$PID_FILE" 2>/dev/null || true)
+  pid=$(cat "$1" 2>/dev/null || true)
   case "$pid" in '' | *[!0-9]*) return 1 ;; esac
   [ "$pid" != "$$" ] || return 1
   kill -0 "$pid" 2>/dev/null || return 1
@@ -82,6 +89,9 @@ is_running() {
 }
 
 is_healthy() { curl -fsS -m 2 -o /dev/null "$(url)/healthz" 2>/dev/null; }
+lite_url() { echo "http://127.0.0.1:$LITE_PORT"; }
+lite_healthy() { curl -fsS -m 2 "$(lite_url)/healthz" 2>/dev/null | grep -q pocketcode-lite; }
+python_bin() { command -v python3 2>/dev/null || command -v python 2>/dev/null || true; }
 
 need_code_server() {
   if ! command -v code-server >/dev/null 2>&1; then
@@ -167,15 +177,10 @@ cmd_start() {
   return 1
 }
 
-cmd_stop() {
-  if ! is_running; then
-    rm -f "$PID_FILE"
-    echo "[ OK ] PocketCode is not running."
-    return 0
-  fi
-  # The code-server launcher can be a wrapper script, so stop the whole process tree.
+# stop_tree <pid-file>: stop the saved process and everything it started.
+stop_tree() {
   local pids p i alive
-  pids=$(tree_pids "$(cat "$PID_FILE")")
+  pids=$(tree_pids "$(cat "$1")")
   for p in $pids; do kill "$p" 2>/dev/null || true; done
   for i in $(seq 1 10); do
     alive=0
@@ -186,11 +191,73 @@ cmd_stop() {
     sleep 1
   done
   for p in $pids; do kill -9 "$p" 2>/dev/null || true; done
-  rm -f "$PID_FILE"
+  rm -f "$1"
+}
+
+cmd_stop() {
+  local stopped=0
+  # The code-server launcher can be a wrapper script, so stop the whole process tree.
+  if is_running; then
+    stop_tree "$PID_FILE"
+    stopped=1
+  fi
+  if lite_running; then
+    stop_tree "$LITE_PID_FILE"
+    stopped=1
+  fi
+  rm -f "$PID_FILE" "$LITE_PID_FILE"
+  if [ "$stopped" -eq 0 ]; then
+    echo "[ OK ] PocketCode is not running."
+    return 0
+  fi
   if [ "$IS_TERMUX" -eq 1 ] && command -v termux-wake-unlock >/dev/null 2>&1; then
     termux-wake-unlock || true
   fi
   echo "[ OK ] PocketCode stopped."
+}
+
+# Stop only the full IDE (used by update); PocketCode Lite keeps running.
+stop_ide() {
+  if is_running; then stop_tree "$PID_FILE"; fi
+  rm -f "$PID_FILE"
+}
+
+cmd_lite() {
+  local py i
+  if lite_healthy; then
+    echo "[ OK ] PocketCode Lite is already running: $(lite_url)"
+    return 0
+  fi
+  py=$(python_bin)
+  if [ -z "$py" ]; then
+    echo "[FAIL] Python is not installed. Run the PocketCode installer first."
+    return 1
+  fi
+  if [ ! -f "$LITE_DIR/server.py" ]; then
+    echo "[FAIL] PocketCode Lite is not installed ($LITE_DIR/server.py is missing)."
+    echo "       fix: run the PocketCode installer again"
+    return 1
+  fi
+  if lite_running; then stop_tree "$LITE_PID_FILE"; fi
+  mkdir -p "$RUN_DIR"
+  if [ "$IS_TERMUX" -eq 1 ] && command -v termux-wake-lock >/dev/null 2>&1; then
+    termux-wake-lock || true
+  fi
+  "$py" "$LITE_DIR/server.py" --port "$LITE_PORT" >"$LITE_LOG_FILE" 2>&1 &
+  echo $! >"$LITE_PID_FILE"
+  for i in $(seq 1 20); do
+    if lite_healthy; then
+      echo "[ OK ] PocketCode Lite started. Open: $(lite_url)"
+      echo "       Your files are in: ${POCKETCODE_PROJECTS:-$HOME/projects}"
+      return 0
+    fi
+    if ! lite_running; then break; fi
+    sleep 1
+  done
+  rm -f "$LITE_PID_FILE"
+  echo "[FAIL] PocketCode Lite did not start. Last log lines ($LITE_LOG_FILE):"
+  tail -n 15 "$LITE_LOG_FILE" 2>/dev/null || true
+  return 1
 }
 
 cmd_status() {
@@ -198,6 +265,11 @@ cmd_status() {
   if command -v code-server >/dev/null 2>&1; then
     version=$(cs_raw --version 2>/dev/null | head -n 1 || true)
     version=${version:-installed but not working, run: pocketcode doctor}
+  fi
+  if lite_healthy; then
+    echo "Lite:    running at $(lite_url)"
+  else
+    echo "Lite:    stopped (start with: pocketcode lite)"
   fi
   if is_running; then
     echo "Status:  running (pid $(cat "$PID_FILE"))"
@@ -214,7 +286,7 @@ cmd_update() {
   local was_running=0 failed=0 id
   if is_running; then
     was_running=1
-    cmd_stop
+    stop_ide
   fi
   echo "Updating code-server..."
   if [ "$IS_TERMUX" -eq 1 ]; then
@@ -381,6 +453,10 @@ cmd_doctor() {
     check "android-as-linux.js shim" "$rerun" test -f "$SHIM"
   fi
 
+  echo "== PocketCode Lite =="
+  check "lite editor files ($LITE_DIR)" "$rerun" test -f "$LITE_DIR/server.py" -a -f "$LITE_DIR/web/app.js"
+  check "lite server starts (python3 can load it)" "$rerun" python3 -c "import ast,sys; ast.parse(open(sys.argv[1]).read())" "$LITE_DIR/server.py"
+
   echo "== Extensions =="
   installed=$(installed_lower)
   while IFS= read -r id; do
@@ -416,8 +492,9 @@ usage() {
   cat <<USAGE
 Usage: pocketcode <command>
 
-  start    Start the IDE in the background and print the URL
-  stop     Stop it
+  lite     Start PocketCode Lite, the light phone-first editor (http://127.0.0.1:8081)
+  start    Start the full IDE in the background and print the URL (heavy: about 1 GB of memory)
+  stop     Stop both
   status   Running or not, address, version
   update   Update code-server and reinstall extensions
   doctor   Check every runtime and extension (PASS/FAIL with the fix)
@@ -431,6 +508,7 @@ USAGE
 }
 
 case "${1:-}" in
+  lite) cmd_lite ;;
   start) cmd_start ;;
   stop) cmd_stop ;;
   status) cmd_status ;;

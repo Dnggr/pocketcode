@@ -187,6 +187,10 @@ install_cli() {
   # Termux has no /usr/bin/env; point the shebang at Termux's bash.
   sed -i "1s|.*|#!$PREFIX/bin/bash|" "$BIN_DIR/pocketcode"
   cp "$REPO/installer/extensions.txt" "$REPO/installer/extensions-db.txt" "$REPO/installer/extensions-ai.txt" "$SHARE/"
+  # PocketCode Lite (the small phone-first editor) and the samples it copies on first start.
+  mkdir -p "$SHARE/lite" "$SHARE/samples"
+  cp -R "$REPO/lite/." "$SHARE/lite/"
+  cp -R "$REPO/samples/." "$SHARE/samples/"
 }
 step "pocketcode -> $BIN_DIR/pocketcode" install_cli || true
 
@@ -250,9 +254,10 @@ Optional, not installed by default to save memory:
 
 Next:
   1. pocketcode doctor
-  2. pocketcode start
-  3. Open http://127.0.0.1:8080 in Chrome, then menu -> Add to Home screen
-     Or install the PocketCode launcher app (see the README): one tap starts and opens the IDE.
+  2. Install the PocketCode launcher app (see the README): one tap opens the light editor.
+     Without the app: run  pocketcode lite  and open http://127.0.0.1:8081 in Chrome.
+  3. The full IDE (heavy, about 1 GB of memory): pocketcode start, then http://127.0.0.1:8080
+     or the app's menu -> Open the full IDE.
 
 Keyboard: the key row at the bottom of the IDE covers Tab, Esc, arrows and symbols.
 For real Ctrl shortcuts (Ctrl+S, Ctrl+P, Ctrl+/), install the "Unexpected Keyboard"
