@@ -754,15 +754,17 @@
     return join(runDir, name.replace(/^\.\//, ""));
   }
   function linkifyOutput() {
-    var pattern = /File "([^"\n]+)", line (\d+)|((?:file:\/\/)?\/[^\s():"']+\.\w+):(\d+)(?::\d+)?|(^|\n)([\w.\/-]+\.(?:py|js|mjs|c|cc|cpp|h|sh)):(\d+)\b/g;
+    // Python tracebacks, absolute paths with :line (Node), name:line at a line start (compilers),
+    // and bash's "./name.sh: line N:".
+    var pattern = /File "([^"\n]+)", line (\d+)|((?:file:\/\/)?\/[^\s():"']+\.\w+):(\d+)(?::\d+)?|(^|\n)([\w.\/-]+\.(?:py|js|mjs|c|cc|cpp|h|sh)):(\d+)\b|(^|\n)([\w.\/-]+\.(?:sh|bash)): line (\d+):/g;
     Array.prototype.forEach.call($("out-body").querySelectorAll("pre:not(.echo)"), function (pre) {
       var text = pre.textContent, last = 0, match, parts = document.createDocumentFragment(), any = false;
       pattern.lastIndex = 0;
       while ((match = pattern.exec(text))) {
-        var name = match[1] || match[3] || match[6], line = +(match[2] || match[4] || match[7]);
+        var name = match[1] || match[3] || match[6] || match[9], line = +(match[2] || match[4] || match[7] || match[10]);
         var target = linkTarget(name);
         if (!target) { continue; }
-        var lead = match[5] ? match[5].length : 0;
+        var lead = (match[5] || match[8] || "").length;
         parts.appendChild(document.createTextNode(text.slice(last, match.index + lead)));
         var link = el("span", "link", text.slice(match.index + lead, pattern.lastIndex));
         link.dataset.path = target;
