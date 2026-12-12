@@ -318,3 +318,7 @@ Both installers are safe to run again. They back up `settings.json` before repla
 **My program waits forever.** It is probably waiting for input: type in the box under the output and tap Send. Tap the red stop button to end it.
 
 **Where are my files?** In `~/projects` inside Termux. Set `POCKETCODE_PROJECTS` before `pocketcode lite` to use another folder.
+
+**My web page does not update in the browser.** It reloads by itself about a second after you stop typing (the editor saves first). If the tab was opened before you updated PocketCode, reload it once by hand.
+
+**"PocketCode Lite cannot start: port 8081 or 8082 is in use".** Run `pocketcode stop`, then `pocketcode lite`. To use other ports: `POCKETCODE_LITE_PORT=9000 pocketcode lite` (previews then use 9001; the launcher app only knows 8081).

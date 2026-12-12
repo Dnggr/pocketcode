@@ -138,6 +138,11 @@
       "Ctrl-Space": function () { showHints(true); }
     }
   });
+  // Tap a line number to select that line (easier than dragging selection handles).
+  cm.on("gutterClick", function (editor, line) {
+    editor.setSelection(CodeMirror.Pos(line, 0), CodeMirror.Pos(line, editor.getLine(line).length));
+    editor.focus();
+  });
   function applyFontSize() {
     document.documentElement.style.setProperty("--code-size", fontSize + "px");
     cm.refresh();
@@ -172,6 +177,7 @@
   }
 
   function activate(tab) {
+    showProblem(null);   // while the old document is still in the editor
     active = tab;
     cm.swapDoc(tab.doc);
     var mode = MODES[extOf(tab.path)] || null;
@@ -230,7 +236,11 @@
   function openFile(path, quiet) {
     var existing = tabs.filter(function (t) { return t.path === path; })[0];
     if (existing) { activate(existing); return Promise.resolve(existing); }
-    return get("/api/file?path=" + q(path)).then(function (file) {
+    if (opening[path]) { return opening[path]; }
+    opening[path] = get("/api/file?path=" + q(path)).then(function (file) {
+      delete opening[path];
+      var again = tabs.filter(function (t) { return t.path === file.path; })[0];
+      if (again) { activate(again); return again; }
       var tab = { path: file.path, saved: file.text, doc: CodeMirror.Doc(file.text, MODES[extOf(file.path)] || null), timer: 0 };
       tab.doc.on("change", function () {
         markDirty(tab);
@@ -241,7 +251,27 @@
       tabs.push(tab);
       activate(tab);
       return tab;
-    }).catch(function (error) { if (!quiet) { fail(error); } return null; });
+    }).catch(function (error) { delete opening[path]; if (!quiet) { fail(error); } return null; });
+    return opening[path];
+  }
+  var opening = {};
+
+  // A program, a command or the formatter may have changed files on disk. Bring open tabs up
+  // to date, but never throw away edits that are not saved yet.
+  function refreshTabs() {
+    tabs.forEach(function (tab) {
+      if (tab.doc.getValue() !== tab.saved) { return; }
+      get("/api/file?path=" + q(tab.path)).then(function (file) {
+        if (file.text === tab.saved || tab.doc.getValue() !== tab.saved) { return; }
+        var cursor = tab.doc.getCursor(), scroll = tab === active ? cm.getScrollInfo() : null;
+        tab.saved = file.text;
+        tab.doc.setValue(file.text);
+        tab.doc.setCursor(cursor);
+        if (scroll) { cm.scrollTo(scroll.left, scroll.top); }
+        clearTimeout(tab.timer);
+        markDirty(tab);
+      }).catch(function () { /* deleted or unreadable: leave the tab alone */ });
+    });
   }
 
   function saveNow(tab) {
@@ -314,6 +344,7 @@
     if (ext !== "py" || jediMissing) { callback(wordHints(editor)); return; }
     post("/api/complete", { path: tab.path, text: editor.getValue(), line: cursor.line + 1, column: cursor.ch }).then(function (answer) {
       if (!answer.available) { jediMissing = true; }
+      if (answer.busy) { callback(wordHints(editor)); return; }
       var now = editor.getCursor();
       if (!answer.items.length || now.line !== cursor.line || now.ch !== cursor.ch) { callback(wordHints(editor)); return; }
       var line = editor.getLine(cursor.line), start = cursor.ch;
@@ -364,6 +395,7 @@
         focused.setSelectionRange(at, at);
       } else if (!COMMANDS[action] && action !== "tab") {
         typeInto(focused, action);
+        focused.dispatchEvent(new Event("input", { bubbles: true }));
       }
       return;
     }
@@ -411,7 +443,7 @@
     $("output").hidden = !show;
     setTimeout(function () { cm.refresh(); }, 0);
   }
-  function clearOutput() { $("out-body").textContent = ""; outPre = null; }
+  function clearOutput() { $("out-body").textContent = ""; outPre = null; outSize = 0; }
   function setStatus(text, kind) { $("out-status").textContent = text; $("out-status").className = kind || ""; }
   function appendText(text, className) {
     var body = $("out-body");
@@ -424,8 +456,15 @@
     } else {
       outPre.appendChild(document.createTextNode(text));
     }
+    outSize += text.length;
+    while (outSize > 300000 && body.firstChild && body.firstChild !== body.lastChild) {   // keep a slow phone responsive
+      outSize -= body.firstChild.textContent.length;
+      body.removeChild(body.firstChild);
+    }
+    if (outPre && outPre.childNodes.length > 400) { outPre = null; }   // start a new block now and then, so old ones can be dropped
     if (stick) { body.scrollTop = body.scrollHeight; }
   }
+  var outSize = 0;
   // Remove terminal colour codes and apply carriage returns (progress bars) the simple way.
   function clean(text) {
     return text.replace(/\u001b\[[0-9;?]*[A-Za-z]/g, "").replace(/\u001b\][^\u0007]*\u0007/g, "").replace(/\r\n/g, "\n").replace(/[^\n]*\r/g, "");
@@ -454,6 +493,8 @@
         if (part.done) {
           setRunning(null);
           linkifyOutput();
+          offerMissingModule();
+          refreshTabs();
           var ok = part.code === 0;
           setStatus(ok ? "finished in " + part.seconds + " s" : (part.code < 0 ? "stopped" : "exit code " + part.code) + " · " + part.seconds + " s", ok ? "ok" : "bad");
           if (whenDone) { whenDone(part.code); }
@@ -505,6 +546,22 @@
     var link = event.target.closest ? event.target.closest(".link") : null;
     if (link) { jumpTo(link.dataset.path, +link.dataset.line); }
   });
+
+  // "No module named 'x'": offer the package that provides it.
+  var MODULE_PACKAGES = { cv2: "opencv-python", PIL: "pillow", bs4: "beautifulsoup4", yaml: "pyyaml", sklearn: "scikit-learn",
+    dotenv: "python-dotenv", dateutil: "python-dateutil", serial: "pyserial", psycopg2: "psycopg2-binary", Crypto: "pycryptodome",
+    telegram: "python-telegram-bot", discord: "discord.py", docx: "python-docx", jwt: "pyjwt", attr: "attrs" };
+  function offerMissingModule() {
+    var match = /ModuleNotFoundError: No module named '([A-Za-z0-9_]+)/.exec($("out-body").textContent);
+    if (!match) { return; }
+    var name = MODULE_PACKAGES[match[1]] || match[1];
+    var note = el("div", "note"), button = el("button", "small primary", "Install " + name);
+    note.appendChild(document.createTextNode("The module \u201C" + match[1] + "\u201D is not installed. "));
+    button.addEventListener("click", function () { pip("install", name); });
+    note.appendChild(button);
+    $("out-body").appendChild(note);
+    $("out-body").scrollTop = $("out-body").scrollHeight;
+  }
 
   function stop() {
     if (running) { post("/api/kill", { id: running.id }).catch(fail); }
@@ -590,7 +647,7 @@
       tab.saved = text;
       markDirty(tab);
       if (answer.open) {
-        var address = location.origin + answer.open;
+        var address = answer.open;
         // Inside the PocketCode app a plain navigation is handed to the phone's browser.
         if (window.PocketCodeClipboard || !window.open(address, "_blank")) { location.href = address; }
         toast("Opened in the browser");
@@ -708,6 +765,9 @@
       closeTab(tab);
     });
   }
+  function previewAddress(path) {
+    return location.protocol + "//" + location.hostname + ":" + (info.previewPort || 8082) + "/" + path.split("/").map(q).join("/");
+  }
   function entryMenu(event, path, entry) {
     event.stopPropagation();
     var items = [
@@ -731,7 +791,7 @@
     }
     if (!entry.dir && /\.(html?|svg|png|jpe?g|gif|pdf|txt|json|csv)$/i.test(entry.name)) {
       items.unshift(["Open in browser", function () {
-        var address = location.origin + "/view/" + path.split("/").map(q).join("/");
+        var address = previewAddress(path);
         if (window.PocketCodeClipboard || !window.open(address, "_blank")) { location.href = address; }
       }]);
     }
@@ -802,12 +862,15 @@
       null,
       ["Python console", function () { startConsole("python"); }],
       ["Run a command", runCommand],
+      ["Format file", formatFile],
+      ["Copy output", function () { copyText($("out-body").innerText); }],
       null,
       ["Text bigger", function () { fontSize = Math.min(24, fontSize + 1); applyFontSize(); remember(); }],
       ["Text smaller", function () { fontSize = Math.max(10, fontSize - 1); applyFontSize(); remember(); }],
       ["Wrap long lines: " + (cm.getOption("lineWrapping") ? "on" : "off"), function () { cm.setOption("lineWrapping", !cm.getOption("lineWrapping")); remember(); }]
     ];
-    if (info.fullIde) { items.push(null, ["Open the full IDE (heavy)", openFullIde]); }
+    items.push(null, ["Help", showHelp]);
+    if (info.fullIde) { items.push(["Open the full IDE (heavy)", openFullIde]); }
     showMenu(items, event.currentTarget);
   });
 
@@ -949,6 +1012,46 @@
       }],
       ["Find and replace", openFind]
     ], anchor);
+  }
+
+  function formatFile() {
+    if (!active) { return; }
+    var tab = active, text = tab.doc.getValue();
+    post("/api/format", { path: tab.path, text: text }).then(function (answer) {
+      if (tab.doc.getValue() !== text) { return; }   // edited meanwhile
+      if (answer.text === text) { toast("Already tidy"); return; }
+      var cursor = tab.doc.getCursor();
+      tab.doc.setValue(answer.text);
+      tab.doc.setCursor(cursor);
+      toast("Formatted");
+    }).catch(fail);
+  }
+
+  function showHelp() {
+    clearOutput();
+    $("out-title").textContent = "Help";
+    setStatus("");
+    var lines = [
+      ["\u25B6", "Runs the open file. It turns red while the program runs; tap it again to stop."],
+      [">_", "Shows or hides this panel. Type input for a running program in the box at the bottom."],
+      ["\u2630", "Files. Tap \u22EF next to a file to rename, delete or download it. Tap a .db file to look inside."],
+      ["\u270E", "First key of the bottom row: select, copy, paste, indent, duplicate or move lines."],
+      ["\u21E5", "Indents, or accepts the highlighted suggestion."],
+      ["Line numbers", "Tap one to select that line."],
+      ["Errors", "A red bar shows a syntax error while you type. After a run, tap an underlined line in the error to jump to it."],
+      [".sql", "Runs on a SQLite database file next to it with the same name."],
+      [".html", "Opens in your browser. Keep that tab: it reloads by itself when you change the file."],
+      ["Packages", "Menu \u2192 Python packages installs any library from pypi.org."],
+      ["Your files", info.root]
+    ];
+    lines.forEach(function (line) {
+      var row = el("div", "help-row");
+      row.appendChild(el("span", "help-key", line[0]));
+      row.appendChild(el("span", "help-text", line[1]));
+      $("out-body").appendChild(row);
+    });
+    $("output").classList.add("tall");
+    showOutput(true);
   }
 
   // ---- Python console and one-off commands

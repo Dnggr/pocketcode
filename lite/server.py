@@ -24,7 +24,7 @@ import sys
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import parse_qs, unquote, urlparse
+from urllib.parse import parse_qs, quote, unquote, urlparse
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 WEB = os.path.join(HERE, "web")
@@ -37,6 +37,14 @@ SKIP_NAMES = {"__pycache__", "node_modules", ".git"}
 
 ROOT = ""
 PORT = 8081
+PREVIEW_PORT = 8082
+
+# Added to HTML pages shown from the preview port: the page reloads itself after a save.
+RELOAD_SNIPPET = (
+    b"\n<script>(function(){var v=null;function wait(){fetch('/__pocketcode/version?seen='+(v===null?'':v))"
+    b".then(function(r){return r.json()}).then(function(d){if(v!==null&&d.version!==v){location.reload();return}"
+    b"v=d.version;wait()}).catch(function(){setTimeout(wait,3000)})}wait()})();</script>\n"
+)
 
 
 class ApiError(Exception):
@@ -235,14 +243,22 @@ def runner_for(full):
 
 
 def split_sql(text):
-    """Split a script into statements, respecting strings and comments (sqlite3 decides)."""
+    """Split a script into statements. sqlite3 decides where a statement ends, so semicolons
+    inside strings, comments and triggers are safe, and several statements may share a line.
+    Lines that start with a dot (.tables, .headers on) are returned on their own."""
     statements, current = [], ""
     for line in text.splitlines(keepends=True):
-        current += line
-        if sqlite3.complete_statement(current):
-            if current.strip():
-                statements.append(current.strip())
+        if not current.strip() and line.lstrip().startswith("."):
+            statements.append(line.strip())
             current = ""
+            continue
+        pieces = line.split(";")
+        for index, piece in enumerate(pieces):
+            current += piece + (";" if index < len(pieces) - 1 else "")
+            if index < len(pieces) - 1 and sqlite3.complete_statement(current):
+                if current.strip():
+                    statements.append(current.strip())
+                current = ""
     if current.strip():
         statements.append(current.strip())
     return statements
@@ -258,7 +274,9 @@ def run_sql(full, text):
     """Run a .sql file on the SQLite database next to it (same name, .db)."""
     database = os.path.splitext(full)[0] + ".db"
     results = []
-    connection = sqlite3.connect(database, timeout=5)
+    # Autocommit: each statement is saved at once, and BEGIN / COMMIT / ROLLBACK in the file
+    # behave exactly as written.
+    connection = sqlite3.connect(database, timeout=5, isolation_level=None)
     try:
         for statement in split_sql(text):
             bare = strip_sql_comments(statement)
@@ -280,7 +298,6 @@ def run_sql(full, text):
                         "more": more,
                     })
                 else:
-                    connection.commit()
                     message = "OK"
                     if first in ("insert", "update", "delete", "replace") and cursor.rowcount >= 0:
                         message = "OK, %d row%s changed" % (cursor.rowcount, "" if cursor.rowcount == 1 else "s")
@@ -288,8 +305,12 @@ def run_sql(full, text):
             except sqlite3.Error as error:
                 results.append({"sql": bare, "error": str(error)})
                 break  # like the sqlite3 program with -bail: later statements would only add noise
-        connection.commit()
     finally:
+        try:
+            if connection.in_transaction:
+                connection.rollback()  # a BEGIN the file never finished
+        except sqlite3.Error:
+            pass
         connection.close()
     return {"database": rel(database), "results": results}
 
@@ -465,12 +486,18 @@ def list_packages():
 # ----------------------------------------------------------------------------- completion
 
 
+COMPLETE_LOCK = threading.Lock()
+
+
 def complete(path, text, line, column):
     """Python completions from jedi, when it is installed. Otherwise the page falls back to words in the file."""
     try:
         import jedi  # type: ignore
     except Exception:
         return {"available": False, "items": []}
+    # One at a time: on a slow phone a second request would only queue up behind the first.
+    if not COMPLETE_LOCK.acquire(blocking=False):
+        return {"available": True, "items": [], "busy": True}
     try:
         script = jedi.Script(code=text, path=safe_path(path) if path else None)
         found = script.complete(line, column)
@@ -482,9 +509,55 @@ def complete(path, text, line, column):
         return {"available": True, "items": items}
     except Exception:
         return {"available": True, "items": []}
+    finally:
+        COMPLETE_LOCK.release()
 
 
 # ----------------------------------------------------------------------------- files
+
+# Counts saves, so an open preview page can reload itself when a file changes.
+VERSION = [0]
+VERSION_CHANGED = threading.Condition()
+
+
+def bump_version():
+    with VERSION_CHANGED:
+        VERSION[0] += 1
+        VERSION_CHANGED.notify_all()
+
+
+def wait_version(seen, seconds):
+    deadline = time.time() + seconds
+    with VERSION_CHANGED:
+        while VERSION[0] == seen:
+            left = deadline - time.time()
+            if left <= 0:
+                break
+            VERSION_CHANGED.wait(left)
+        return VERSION[0]
+
+
+def format_file(relative, text):
+    """Tidy a file: JSON with the standard library, Python with black when it is installed."""
+    ext = os.path.splitext(relative)[1].lower()
+    if ext == ".json":
+        try:
+            return {"text": json.dumps(json.loads(text), indent=2, ensure_ascii=False) + "\n"}
+        except ValueError as error:
+            raise ApiError("Not valid JSON: %s" % error)
+    if ext == ".py":
+        try:
+            done = subprocess.run([sys.executable, "-m", "black", "-q", "-"], input=text.encode("utf-8"), capture_output=True, timeout=60)
+        except (OSError, subprocess.TimeoutExpired):
+            raise ApiError("Formatting took too long.")
+        errors = done.stderr.decode("utf-8", "replace")
+        if "No module named" in errors:
+            raise ApiError("Install the package 'black' first (menu, Python packages).")
+        if done.returncode != 0:
+            raise ApiError("Cannot format: " + (errors.strip().splitlines() or ["the file has a syntax error"])[-1][:200])
+        return {"text": done.stdout.decode("utf-8", "replace")}
+    raise ApiError("Formatting works for .py and .json files.")
+
 
 
 def list_dir(relative):
@@ -530,6 +603,7 @@ def write_file(relative, text):
     with open(temporary, "w", encoding="utf-8", newline="") as handle:
         handle.write(text)
     os.replace(temporary, full)
+    bump_version()
     return {"path": rel(full)}
 
 
@@ -604,6 +678,8 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
+        if self.close_connection:
+            self.send_header("Connection", "close")
         for key, value in (extra or {}).items():
             self.send_header(key, value)
         self.end_headers()
@@ -611,9 +687,16 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(body)
 
     def send_json(self, data, status=200):
+        if status >= 400:
+            # The request body may not have been read; do not reuse this connection.
+            self.close_connection = True
         self.send_bytes(status, json.dumps(data).encode("utf-8"), "application/json; charset=utf-8")
 
-    def send_file(self, full, sandbox=False, download=False):
+    def preview_address(self, relative):
+        host = (self.headers.get("Host") or "127.0.0.1").split(":")[0]
+        return "http://%s:%d/%s" % (host, PREVIEW_PORT, "/".join(quote(part) for part in relative.split("/")))
+
+    def send_file(self, full, download=False, inject=False):
         if not os.path.isfile(full):
             self.send_bytes(404, b"Not found", "text/plain; charset=utf-8")
             return
@@ -628,10 +711,9 @@ class Handler(BaseHTTPRequestHandler):
             kind += "; charset=utf-8"
         with open(full, "rb") as handle:
             body = handle.read()
-        # Pages from the projects folder are the user's own experiments. The sandbox gives them
-        # their own origin, so a script in them cannot call this server's API.
-        extra = {"Content-Security-Policy": "sandbox allow-scripts allow-forms allow-modals allow-popups"} if sandbox else None
-        self.send_bytes(200, body, kind, extra)
+        if inject and kind.startswith("text/html"):
+            body += RELOAD_SNIPPET
+        self.send_bytes(200, body, kind)
 
     def body_json(self):
         length = int(self.headers.get("Content-Length") or 0)
@@ -667,10 +749,11 @@ class Handler(BaseHTTPRequestHandler):
                     raise ApiError("Forbidden.", 403)
                 self.send_file(full)
             elif path.startswith("/view/"):
-                full = safe_path(path[len("/view/"):])
-                if os.path.isdir(full):
-                    full = os.path.join(full, "index.html")
-                self.send_file(full, sandbox=True)
+                # Old address of previews; they now live on their own port.
+                self.send_response(302)
+                self.send_header("Location", self.preview_address(path[len("/view/"):]))
+                self.send_header("Content-Length", "0")
+                self.end_headers()
             elif path.startswith("/download/"):
                 self.send_file(safe_path(path[len("/download/"):]), download=True)
             elif path.startswith("/api/"):
@@ -709,6 +792,7 @@ class Handler(BaseHTTPRequestHandler):
                 "python": "%d.%d.%d" % sys.version_info[:3],
                 "node": bool(which("node", "nodejs")),
                 "fullIde": bool(which("pocketcode")) and bool(which("code-server")),
+                "previewPort": PREVIEW_PORT,
             }
         if path == "/api/tree":
             return list_dir(query.get("path", ""))
@@ -741,7 +825,7 @@ class Handler(BaseHTTPRequestHandler):
                 raise ApiError("No such file.", 404)
             ext = os.path.splitext(full)[1].lower()
             if ext in (".html", ".htm"):
-                return {"open": "/view/" + rel(full)}
+                return {"open": self.preview_address(rel(full))}
             if ext == ".sql":
                 with open(full, encoding="utf-8", errors="replace") as handle:
                     return {"sql": run_sql(full, handle.read())}
@@ -752,6 +836,8 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/kill":
             get_proc(data.get("id", "")).kill()
             return {}
+        if path == "/api/format":
+            return format_file(str(data.get("path", "")), str(data.get("text", "")))
         if path == "/api/check":
             return check_syntax(str(data.get("path", "")), str(data.get("text", "")))
         if path == "/api/console":
@@ -773,6 +859,72 @@ class Handler(BaseHTTPRequestHandler):
         raise ApiError("Not found.", 404)
 
 
+class PreviewHandler(Handler):
+    """The user's own web pages, on a separate port.
+
+    A different port is a different origin for the browser, so scripts in these pages can use
+    fetch(), modules and storage normally, but cannot call the editor's API on the main port.
+    """
+
+    def do_POST(self):
+        self.send_json({"error": "The preview only serves files."}, 405)
+
+    def do_GET(self):
+        try:
+            if not self.allowed_host():
+                raise ApiError("Forbidden.", 403)
+            url = urlparse(self.path)
+            path = unquote(url.path)
+            if path == "/__pocketcode/version":
+                seen = parse_qs(url.query).get("seen", [""])[0]
+                version = wait_version(int(seen), 25) if seen.isdigit() else VERSION[0]
+                self.send_json({"version": version})
+                return
+            full = safe_path(path)
+            if os.path.isdir(full):
+                index = os.path.join(full, "index.html")
+                if not os.path.isfile(index):
+                    names = sorted(n for n in os.listdir(full) if n not in SKIP_NAMES and not n.startswith("."))
+                    links = "".join('<li><a href="%s">%s</a></li>' % (quote(n) + ("/" if os.path.isdir(os.path.join(full, n)) else ""), html_escape(n)) for n in names)
+                    page = "<!doctype html><meta name=viewport content='width=device-width'><title>Files</title><ul style='font:16px/2 sans-serif'>%s</ul>" % links
+                    self.send_bytes(200, page.encode("utf-8"), "text/html; charset=utf-8")
+                    return
+                if not url.path.endswith("/"):
+                    self.send_response(302)
+                    self.send_header("Location", url.path + "/")
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+                full = index
+            self.send_file(full, inject=True)
+        except ApiError as error:
+            self.send_json({"error": str(error)}, error.status)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+        except Exception as error:
+            self.send_json({"error": "Internal error: %s" % error}, 500)
+
+
+def html_escape(text):
+    return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace('"', "&quot;")
+
+
+def daemonize(log_path):
+    """Detach from the terminal (or the app) that started us, so the server outlives it."""
+    if os.fork() > 0:
+        os._exit(0)
+    os.setsid()
+    if os.fork() > 0:
+        os._exit(0)
+    sys.stdout.flush()
+    sys.stderr.flush()
+    null = os.open(os.devnull, os.O_RDONLY)
+    log = os.open(log_path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600) if log_path else os.open(os.devnull, os.O_WRONLY)
+    os.dup2(null, 0)
+    os.dup2(log, 1)
+    os.dup2(log, 2)
+
+
 def first_run(samples):
     """Create the projects folder; on the very first run, put the samples in it."""
     if os.path.isdir(ROOT):
@@ -788,13 +940,18 @@ def first_run(samples):
 
 
 def main():
-    global ROOT, PORT
+    global ROOT, PORT, PREVIEW_PORT
     parser = argparse.ArgumentParser(description="PocketCode Lite")
     parser.add_argument("--port", type=int, default=int(os.environ.get("POCKETCODE_LITE_PORT", "8081")))
     parser.add_argument("--root", default=os.environ.get("POCKETCODE_PROJECTS", os.path.join(os.path.expanduser("~"), "projects")))
     parser.add_argument("--samples", default=os.path.join(os.path.dirname(HERE), "samples"))
+    parser.add_argument("--preview-port", type=int, default=0, help="port for web page previews (default: port + 1)")
+    parser.add_argument("--daemon", action="store_true", help="keep running after the starting terminal or app goes away")
+    parser.add_argument("--pidfile", default="")
+    parser.add_argument("--log", default="")
     arguments = parser.parse_args()
     PORT = arguments.port
+    PREVIEW_PORT = arguments.preview_port or PORT + 1
     root = os.path.abspath(os.path.expanduser(arguments.root))
     ROOT = root
     first_run(arguments.samples)
@@ -803,8 +960,20 @@ def main():
     mimetypes.add_type("text/css", ".css")
     ThreadingHTTPServer.daemon_threads = True
     ThreadingHTTPServer.allow_reuse_address = True
-    server = ThreadingHTTPServer(("127.0.0.1", PORT), Handler)
-    print("PocketCode Lite: http://127.0.0.1:%d   projects: %s" % (PORT, ROOT), flush=True)
+    try:
+        server = ThreadingHTTPServer(("127.0.0.1", PORT), Handler)
+        preview = ThreadingHTTPServer(("127.0.0.1", PREVIEW_PORT), PreviewHandler)
+    except OSError as error:
+        print("PocketCode Lite cannot start: port %d or %d is in use (%s)." % (PORT, PREVIEW_PORT, error), flush=True)
+        print("Run 'pocketcode stop' first, or choose another port with --port.", flush=True)
+        sys.exit(1)
+    print("PocketCode Lite: http://127.0.0.1:%d   previews: port %d   projects: %s" % (PORT, PREVIEW_PORT, ROOT), flush=True)
+    if arguments.daemon:
+        daemonize(arguments.log)
+    if arguments.pidfile:
+        with open(arguments.pidfile, "w") as handle:
+            handle.write(str(os.getpid()))
+    threading.Thread(target=preview.serve_forever, daemon=True).start()
     try:
         server.serve_forever()
     except KeyboardInterrupt:

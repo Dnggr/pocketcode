@@ -96,7 +96,7 @@ button.primary { height: 40px; padding: 0 18px; border-radius: 10px; }
 button.small.primary { height: 34px; padding: 0 12px; border-radius: 8px; }
 .danger { background: var(--danger); color: #2b0606; font-weight: 600; }
 #out-body { flex: 1; min-height: 0; overflow: auto; padding: 8px 12px; -webkit-overflow-scrolling: touch; }
-#out-body pre { margin: 0; white-space: pre-wrap; word-break: break-word; font-family: ui-monospace, "Roboto Mono", Menlo, Consolas, monospace;
+#out-body pre { display: inline; margin: 0; white-space: pre-wrap; word-break: break-word; font-family: ui-monospace, "Roboto Mono", Menlo, Consolas, monospace;
   font-size: 13px; line-height: 1.45; }
 #out-body .echo { color: var(--accent); }
 #out-body .note { color: var(--dim); font-size: 13px; margin: 6px 0; }
@@ -185,3 +185,6 @@ table.grid td.num { text-align: right; color: #c3a6ff; }
 .db-table .tname { flex: 1; font-family: ui-monospace, Menlo, Consolas, monospace; color: #7cc7ff; }
 .db-table .tcount { color: var(--dim); font-size: 13px; }
 .schema { color: var(--dim); font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 12px; margin: 6px 0 8px; white-space: pre-wrap; }
+.help-row { display: flex; gap: 12px; padding: 8px 0; border-bottom: 1px solid #1d2733; font-size: 14px; line-height: 1.4; }
+.help-key { flex: none; width: 84px; color: var(--accent); font-weight: 600; }
+.help-text { flex: 1; min-width: 0; word-break: break-word; }

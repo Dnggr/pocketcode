@@ -243,15 +243,20 @@ cmd_lite() {
   if [ "$IS_TERMUX" -eq 1 ] && command -v termux-wake-lock >/dev/null 2>&1; then
     termux-wake-lock || true
   fi
-  "$py" "$LITE_DIR/server.py" --port "$LITE_PORT" >"$LITE_LOG_FILE" 2>&1 &
-  echo $! >"$LITE_PID_FILE"
+  # --daemon: the server detaches itself, so it keeps running after this command (or the
+  # launcher app's request that ran it) has finished. It writes its own PID file.
+  rm -f "$LITE_PID_FILE"
+  if ! "$py" "$LITE_DIR/server.py" --port "$LITE_PORT" --daemon --pidfile "$LITE_PID_FILE" --log "$LITE_LOG_FILE" >"$LITE_LOG_FILE" 2>&1; then
+    echo "[FAIL] PocketCode Lite did not start:"
+    tail -n 5 "$LITE_LOG_FILE" 2>/dev/null || true
+    return 1
+  fi
   for i in $(seq 1 20); do
     if lite_healthy; then
       echo "[ OK ] PocketCode Lite started. Open: $(lite_url)"
       echo "       Your files are in: ${POCKETCODE_PROJECTS:-$HOME/projects}"
       return 0
     fi
-    if ! lite_running; then break; fi
     sleep 1
   done
   rm -f "$LITE_PID_FILE"
