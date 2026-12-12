@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, interactive-widget=resizes-content">
-<meta name="theme-color" content="#11161c">
+<meta name="theme-color" content="#161618">
 <title>PocketCode Lite</title>
 <link rel="stylesheet" href="/static/vendor/codemirror.css">
 <link rel="stylesheet" href="/static/vendor/show-hint.css">
@@ -12,11 +12,13 @@
 <body>
 <div id="app">
   <header id="bar">
-    <button id="btn-files" class="icon" aria-label="Files">&#9776;</button>
-    <div id="title">PocketCode</div>
+    <button id="btn-files" class="icon" aria-label="Files"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/></svg></button>
+    <button id="btn-find" class="icon" aria-label="Find"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6"/><path d="M15 15l5 5"/></svg></button>
+    <div id="title"></div>
     <button id="btn-output" class="icon" aria-label="Output">&gt;_</button>
-    <button id="btn-run" class="run" aria-label="Run">&#9654;</button>
-    <button id="btn-menu" class="icon" aria-label="Menu">&#8942;</button>
+    <button id="btn-run" class="icon run" aria-label="Run"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9.5"/><path class="fill" d="M10 8.2v7.6l6-3.8z"/></svg></button>
+    <button id="btn-new" class="icon" aria-label="New file"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5M12 11v6M9 14h6"/></svg></button>
+    <button id="btn-settings" class="icon" aria-label="Settings and tools"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2.2"/><circle cx="9" cy="17" r="2.2"/></svg></button>
   </header>
   <nav id="tabs"></nav>
   <div id="find" hidden>
@@ -96,6 +98,49 @@
   </div>
   <div id="package-list"></div>
 </section>
+
+<section id="settings" hidden>
+  <div class="sheet-bar">
+    <div class="sheet-title">Settings and tools</div>
+    <button id="settings-close" class="icon" aria-label="Close">&#10005;</button>
+  </div>
+  <div class="set-scroll">
+    <div class="set-group">Look</div>
+    <div class="set-row">
+      <span class="set-label">Text size</span>
+      <button id="font-down" class="small" aria-label="Smaller text">A&#8722;</button>
+      <span id="font-size"></span>
+      <button id="font-up" class="small" aria-label="Bigger text">A+</button>
+    </div>
+    <div class="set-row">
+      <span class="set-label">Theme</span>
+      <div class="seg set-seg"><button id="theme-dark">Dark</button><button id="theme-light">Light</button></div>
+    </div>
+    <div class="set-row">
+      <span class="set-label">Wrap long lines</span>
+      <button id="wrap-toggle" class="switch" role="switch" aria-label="Wrap long lines"><span></span></button>
+    </div>
+    <div class="set-group">Tools</div>
+    <div id="tool-list"></div>
+  </div>
+</section>
+
+<div id="table-dialog" hidden>
+  <form id="table-box">
+    <div class="table-head">Create table</div>
+    <label class="field-label" for="table-name">Table name</label>
+    <input id="table-name" type="text" placeholder="for example: users" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false">
+    <div class="field-label">Columns</div>
+    <div id="table-cols"></div>
+    <button type="button" id="table-add" class="small">+ Add column</button>
+    <pre id="table-sql"></pre>
+    <label class="check-line"><input type="checkbox" id="table-run" checked> Create it in the database now</label>
+    <div class="dialog-buttons">
+      <button type="button" id="table-cancel" class="small">Cancel</button>
+      <button id="table-ok" class="small primary">Create</button>
+    </div>
+  </form>
+</div>
 
 <div id="dialog" hidden>
   <form id="dialog-box">

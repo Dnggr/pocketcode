@@ -311,7 +311,7 @@ Both installers are safe to run again. They back up `settings.json` before repla
 
 **A package will not install ("Failed building wheel", compiler errors).** It needs compiling, which usually fails on a phone. In Termux try `pkg search python-NAME`; if Termux has it, `pkg install python-NAME`. The Packages screen does this by itself when the package exists there.
 
-**Autocomplete only suggests words from my file.** Install `jedi` from menu → Python packages. Without it the editor only knows keywords and words already in the file.
+**Autocomplete only suggests words from my file.** Install `jedi` from ⚙ → Python packages. Without it the editor only knows keywords and words already in the file.
 
 **Where is my SQL data?** Each `.sql` file uses a SQLite database file next to it with the same name (`shop.sql` → `shop.db`). Delete the `.db` file from the files drawer to start over.
 

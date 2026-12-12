@@ -1247,6 +1247,9 @@ class Handler(BaseHTTPRequestHandler):
             if ext in (".html", ".htm"):
                 return {"open": self.preview_address(rel(full)), "stamp": stamp}
             if ext == ".sql":
+                only = str(data.get("only") or "")
+                if only.strip():   # the user selected part of the file: run just that
+                    return {"sql": run_sql(full, only), "stamp": stamp}
                 with open(full, encoding="utf-8-sig", errors="replace") as handle:
                     return {"sql": run_sql(full, handle.read()), "stamp": stamp}
             key = start_proc(runner_for(full, split_args(str(data.get("args", "")))), os.path.dirname(full), os.path.basename(full), terminal=True)

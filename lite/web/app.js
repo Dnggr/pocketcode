@@ -113,6 +113,7 @@
         fontSize: fontSize,
         wrap: cm.getOption("lineWrapping"),
         light: light,
+        welcomed: true,
         args: runArgs,
         command: lastCommand
       }));
@@ -136,7 +137,7 @@
   function applyTheme() {
     document.documentElement.classList.toggle("light", light);
     var meta = document.querySelector('meta[name="theme-color"]');
-    if (meta) { meta.content = light ? "#ffffff" : "#11161c"; }
+    if (meta) { meta.content = light ? "#ffffff" : "#161618"; }
   }
   applyTheme();
   var cm = CodeMirror($("editor"), {
@@ -197,7 +198,7 @@
       tab.node = node;
     });
     $("empty").hidden = tabs.length > 0;
-    $("title").textContent = active ? active.path : "PocketCode";
+    document.title = active ? baseName(active.path) + " - PocketCode" : "PocketCode Lite";
     if (active && active.node && active.node.scrollIntoView) { active.node.scrollIntoView({ block: "nearest", inline: "nearest" }); }
   }
   function markDirty(tab) {
@@ -210,6 +211,7 @@
     cm.swapDoc(tab.doc);
     var mode = MODES[extOf(tab.path)] || null;
     if (typeof mode !== "string" || cm.getOption("mode") !== mode) { cm.setOption("mode", mode); }   // a renamed file may need another
+    fillKeys(KEY_KIND[extOf(tab.path)] || "py");
     var unit = indentFor(tab.path);
     cm.setOption("indentUnit", unit);
     cm.setOption("tabSize", unit);
@@ -452,13 +454,25 @@
 
   var KEYS = [
     ["\u270E", "edit", "wide"],
-    ["⇥", "tab", "wide"], ["←", "left", "wide"], ["→", "right", "wide"], ["↑", "up", "wide"], ["↓", "down", "wide"],
+    ["+ table", "table", "sql-table"],
+    ["⇥", "tab", "wide"], ["⇤", "untab", "wide"], ["←", "left", "wide"], ["→", "right", "wide"], ["↑", "up", "wide"], ["↓", "down", "wide"],
     ["(", "("], [")", ")"], ["[", "["], ["]", "]"], ["{", "{"], ["}", "}"], ["\"", "\""], ["'", "'"],
     [":", ":"], ["=", "="], [";", ";"], [",", ","], [".", "."], ["_", "_"], ["#", "#"], ["*", "*"], ["/", "/"],
     ["<", "<"], [">", ">"], ["+", "+"], ["-", "-"], ["%", "%"], ["!", "!"], ["&", "&"], ["|", "|"], ["\\", "\\"],
     ["↶", "undo", "wide"], ["↷", "redo", "wide"], ["//", "comment", "wide"]
   ];
-  var COMMANDS = { left: "goCharLeft", right: "goCharRight", up: "goLineUp", down: "goLineDown", undo: "undo", redo: "redo", comment: "toggleComment" };
+  var COMMANDS = { left: "goCharLeft", right: "goCharRight", up: "goLineUp", down: "goLineDown", undo: "undo", redo: "redo", comment: "toggleComment", untab: "indentLess" };
+  // The keys each language needs most come first, so they are on screen without scrolling.
+  var KEY_ORDER = {
+    py: ["(", ")", ":", "\"", "'", "=", "[", "]", ".", "_", "#", ",", "{", "}", "+", "-", "*", "/", "<", ">", "%", "!"],
+    sql: ["table", "(", ")", ";", ",", "*", "'", "=", "<", ">", ".", "_", "%", "\"", "-", "+", "/", "!", "|"],
+    js: ["(", ")", "{", "}", ";", "\"", "'", "=", ".", "[", "]", ",", ":", "<", ">", "+", "-", "*", "/", "!", "&", "|", "_"],
+    html: ["<", ">", "/", "=", "\"", "'", "!", "-", "{", "}", "(", ")", ";", ":", ".", "#"],
+    c: ["(", ")", "{", "}", ";", "\"", "'", "=", "*", "&", "[", "]", "<", ">", "#", ",", "+", "-", "/", "%", "!", "|", "\\", "."],
+    sh: ["$", "\"", "'", "|", "&", ";", "=", "(", ")", "[", "]", "{", "}", "/", ".", "-", "_", "#", ">", "<", "*", "!"]
+  };
+  var KEY_KIND = { py: "py", sql: "sql", js: "js", mjs: "js", cjs: "js", json: "js", html: "html", htm: "html", css: "js",
+    c: "c", h: "c", cpp: "c", cc: "c", cxx: "c", sh: "sh", bash: "sh" };
 
   function typeInto(input, text) {
     var start = input.selectionStart, end = input.selectionEnd;
@@ -468,6 +482,7 @@
   function pressKey(action, button) {
     var focused = document.activeElement;
     if (action === "edit") { if ($("menu").hidden) { editMenu(button); } else { closeMenu(); } return; }
+    if (action === "table") { openTableForm(); return; }
     if (focused && focused.tagName === "INPUT") {
       if (action === "left" || action === "right") {
         var at = Math.max(0, focused.selectionStart + (action === "left" ? -1 : 1));
@@ -490,14 +505,30 @@
       cm.replaceSelection(action);
     }
   }
-  (function buildKeys() {
-    var row = $("keys"), startX = 0, moved = false;
-    KEYS.forEach(function (key) {
+  var keyKind = null;
+  function fillKeys(kind) {
+    if (kind === keyKind) { return; }
+    keyKind = kind;
+    var row = $("keys"), byAction = {}, order = ["edit", "tab", "untab", "left", "right"], used = {};
+    KEYS.forEach(function (key) { byAction[key[1]] = key; });
+    (KEY_ORDER[kind] || KEY_ORDER.py).forEach(function (action) { order.push(action); });
+    ["up", "down", "undo", "redo", "comment"].forEach(function (action) { order.push(action); });
+    KEYS.forEach(function (key) { order.push(key[1]); });
+    row.textContent = "";
+    order.forEach(function (action) {
+      var key = byAction[action];
+      if (!key || used[action] || (action === "table" && kind !== "sql")) { return; }
+      used[action] = true;
       var button = el("button", "key" + (key[2] ? " " + key[2] : ""), key[0]);
       button.type = "button";
       button.dataset.action = key[1];
       row.appendChild(button);
     });
+    row.scrollLeft = 0;
+  }
+  (function buildKeys() {
+    var row = $("keys"), startX = 0, moved = false;
+    fillKeys("py");
     // Never let a key take focus: the on-screen keyboard would close.
     row.addEventListener("mousedown", function (event) { event.preventDefault(); });
     row.addEventListener("touchstart", function (event) { startX = event.touches[0].clientX; moved = false; }, { passive: true });
@@ -516,6 +547,8 @@
   // ------------------------------------------------------------------ output panel
 
   var running = null;   // { id, next }
+  var RUN_ICON = $("btn-run").innerHTML;
+  var STOP_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9.5"/><rect class="fill" x="8.5" y="8.5" width="7" height="7" rx="1"/></svg>';
   var outPre = null;
 
   function showOutput(show) {
@@ -584,7 +617,8 @@
   function setRunning(state) {
     running = state;
     $("btn-run").classList.toggle("busy", !!state);
-    $("btn-run").textContent = state ? "■" : "▶";
+    $("btn-run").innerHTML = state ? STOP_ICON : RUN_ICON;
+    $("btn-run").setAttribute("aria-label", state ? "Stop" : "Run");
     $("btn-output").classList.toggle("live", !!state);
     $("out-stop").hidden = !state;
     keepAwake(!!state);
@@ -766,11 +800,21 @@
     }).catch(fail);
   }
 
+  // Like a database app: the tables you asked for, and errors. Statements that only did their
+  // job (CREATE, INSERT...) are counted in one line instead of each getting an "OK".
   function renderSql(result) {
     clearOutput();
     $("out-title").textContent = "SQL";
-    var body = $("out-body"), failed = false;
+    var body = $("out-body"), failed = false, quiet = [], changed = 0;
     result.results.forEach(function (item) {
+      if (!item.error && !item.columns) {
+        if (item.sql) { quiet.push(item.sql.replace(/\s+/g, " ")); }
+        var count = /(\d+) rows? changed/.exec(item.message || "");
+        if (count) { changed += parseInt(count[1], 10); }
+        var more = /^(\d+) more statements? ran OK/.exec(item.message || "");
+        if (more) { for (var i = 0; i < parseInt(more[1], 10); i++) { quiet.push(""); } }
+        return;
+      }
       var block = el("div", "sql-block");
       var shown = el("div", "sql-text", item.sql.replace(/\s+/g, " "));
       shown.addEventListener("click", function () { shown.classList.toggle("open"); });
@@ -778,20 +822,29 @@
       if (item.error) {
         failed = true;
         block.appendChild(el("div", "sql-error", "Error: " + item.error));
-      } else if (item.columns) {
+      } else {
         block.appendChild(makeGrid(item.columns, item.rows));
         block.appendChild(el("div", "note", item.rows.length + (item.more ? "+ rows (first " + item.rows.length + " shown)" : item.rows.length === 1 ? " row" : " rows")));
-      } else {
-        block.appendChild(el("div", "sql-ok", item.message));
       }
       body.appendChild(block);
     });
+    if (quiet.length) {
+      var line = el("div", "sql-ok", "\u2713 " + quiet.length + (quiet.length === 1 ? " statement" : " statements") + " ran" +
+        (changed ? ", " + changed + (changed === 1 ? " row" : " rows") + " changed" : "") + (quiet.filter(Boolean).length ? "  (tap to list)" : ""));
+      var list = el("div", "sql-list");
+      list.hidden = true;
+      quiet.filter(Boolean).forEach(function (text) { list.appendChild(el("div", "sql-text", text)); });
+      line.addEventListener("click", function () { list.hidden = !list.hidden; });
+      body.insertBefore(list, body.firstChild);
+      body.insertBefore(line, body.firstChild);
+    }
     if (!result.results.length) { body.appendChild(el("div", "note", "Nothing to run: the file has no SQL statements.")); }
     body.appendChild(el("div", "note", "Database file: " + result.database));
     setStatus(failed ? "stopped at the first error" : "done", failed ? "bad" : "ok");
     showOutput(true);
     body.scrollTop = failed ? body.scrollHeight : 0;
   }
+
 
   function run() {
     if (running) { stop(); return; }
@@ -804,7 +857,8 @@
     // Queued behind any save of this file that is still on its way.
     tab.chain = (tab.chain || Promise.resolve()).then(function () {
       text = tab.doc.getValue();
-      return post("/api/run", { path: tab.path, text: text, crlf: tab.crlf, stamp: tab.stamp, args: runArgs[tab.path] || "" });
+      var only = extOf(tab.path) === "sql" && tab === active && cm.somethingSelected() ? cm.getSelection() : "";
+      return post("/api/run", { path: tab.path, text: text, crlf: tab.crlf, stamp: tab.stamp, args: runArgs[tab.path] || "", only: only });
     }).then(function (answer) {
       starting = false;
       tab.saved = text;
@@ -1029,7 +1083,7 @@
     showMenu(items, event.currentTarget);
   }
 
-  $("btn-files").addEventListener("click", openDrawer);
+  $("btn-files").addEventListener("click", function (event) { event.stopPropagation(); openDrawer(); });
   $("drawer-close").addEventListener("click", closeDrawer);
   $("dir-up").addEventListener("click", function () { loadDir(parentOf(dir)); });
   $("new-file").addEventListener("click", function () { newItem(false); });
@@ -1084,29 +1138,63 @@
   $("menu").addEventListener("mousedown", function (event) { event.preventDefault(); });
   function closeMenu() { $("menu").hidden = true; }
 
-  $("btn-menu").addEventListener("click", function (event) {
-    event.stopPropagation();
-    var items = [
-      ["New file", function () { newItem(false); }],
-      ["Python packages", openPackages],
-      ["Find and replace", openFind],
-      ["Search all files", searchFiles],
-      null,
-      ["Python console", function () { startConsole("python"); }],
-      ["Run a command", runCommand],
-      ["Run with arguments…", runWithArguments],
-      ["Format file", formatFile],
-      ["Copy output", function () { copyText($("out-body").innerText); }],
-      ["Back up all files (zip)", function () { location.href = "/zip/"; }],
-      null,
-      ["Text bigger", function () { fontSize = Math.min(24, fontSize + 1); applyFontSize(); remember(); }],
-      ["Text smaller", function () { fontSize = Math.max(10, fontSize - 1); applyFontSize(); remember(); }],
-      ["Theme: " + (light ? "light" : "dark"), function () { light = !light; applyTheme(); remember(); cm.refresh(); }],
-      ["Wrap long lines: " + (cm.getOption("lineWrapping") ? "on" : "off"), function () { cm.setOption("lineWrapping", !cm.getOption("lineWrapping")); remember(); }]
+  // ------------------------------------------------------------------ settings and tools
+  // One calm screen instead of a long menu: the look of the editor at the top, then tools.
+  function tools() {
+    var list = [
+      ["pip", "Python packages", "Install libraries from pypi.org", openPackages],
+      [">>>", "Python console", "Try Python one line at a time", function () { startConsole("python"); }],
+      ["$", "Run a command", "ls, git, pip, python -m ...", runCommand],
+      ["\u25B6+", "Run with arguments", "Run the open file with extra words", runWithArguments],
+      ["Aa", "Search all files", "Find text in every project file", searchFiles],
+      ["{ }", "Format file", "Tidy a .py or .json file", formatFile],
+      ["cp", "Copy output", "Copy everything in the output panel", function () { copyText($("out-body").innerText); }],
+      ["\u21AA", "Share this file", "Send its text to another app", shareFile],
+      ["zip", "Back up all files", "Save all projects to the phone as a .zip", function () { location.href = "/zip/"; }],
+      ["?", "Help", "What every button does", showHelp]
     ];
-    items.push(null, ["Help", showHelp]);
-    if (info.fullIde) { items.push(["Open the full IDE (heavy)", openFullIde]); }
-    showMenu(items, event.currentTarget);
+    if (info.fullIde) { list.push(["IDE", "Open the full IDE", "VS Code in the browser. Needs about 1 GB of memory", openFullIde]); }
+    return list;
+  }
+  function openSettings() {
+    closeMenu();
+    var box = $("tool-list");
+    box.textContent = "";
+    tools().forEach(function (tool) {
+      var button = el("button", "tool");
+      button.type = "button";
+      button.appendChild(el("span", "tool-mark", tool[0]));
+      var text = el("span", "tool-text");
+      text.appendChild(el("span", "tool-name", tool[1]));
+      text.appendChild(el("span", "tool-note", tool[2]));
+      button.appendChild(text);
+      button.appendChild(el("span", "tool-go", "\u203A"));
+      button.addEventListener("click", function () { closeSettings(); tool[3](); });
+      box.appendChild(button);
+    });
+    showLook();
+    $("settings").hidden = false;
+  }
+  function closeSettings() { $("settings").hidden = true; cm.refresh(); }
+  function showLook() {
+    $("font-size").textContent = String(fontSize);
+    $("theme-dark").className = light ? "" : "on";
+    $("theme-light").className = light ? "on" : "";
+    $("wrap-toggle").classList.toggle("on", !!cm.getOption("lineWrapping"));
+    $("wrap-toggle").setAttribute("aria-checked", cm.getOption("lineWrapping") ? "true" : "false");
+  }
+  $("btn-settings").addEventListener("click", function (event) { event.stopPropagation(); openSettings(); });
+  $("settings-close").addEventListener("click", closeSettings);
+  $("font-down").addEventListener("click", function () { fontSize = Math.max(10, fontSize - 1); applyFontSize(); remember(); showLook(); });
+  $("font-up").addEventListener("click", function () { fontSize = Math.min(24, fontSize + 1); applyFontSize(); remember(); showLook(); });
+  $("theme-dark").addEventListener("click", function () { light = false; applyTheme(); remember(); showLook(); });
+  $("theme-light").addEventListener("click", function () { light = true; applyTheme(); remember(); showLook(); });
+  $("wrap-toggle").addEventListener("click", function () { cm.setOption("lineWrapping", !cm.getOption("lineWrapping")); remember(); showLook(); });
+  $("btn-new").addEventListener("click", function () { closeMenu(); newItem(false); });
+  $("btn-find").addEventListener("click", function () {
+    closeMenu();
+    if (!active) { searchFiles(); return; }
+    if ($("find").hidden) { openFind(); } else { closeFind(); }
   });
 
   // ---- find and replace bar
@@ -1288,14 +1376,14 @@
     }
   }
 
+
   function editMenu(anchor) {
     if (!active) { return; }
-    showMenu([
-      ["Insert snippet…", function () { setTimeout(function () { snippetMenu(anchor); }, 0); }],
-      ["Share…", shareFile],
+    var sql = extOf(active.path) === "sql";
+    showMenu((sql ? [["Create table\u2026", openTableForm]] : []).concat([
+      ["Insert snippet\u2026", function () { setTimeout(function () { snippetMenu(anchor); }, 0); }],
       null,
       ["Select all", function () { cm.execCommand("selectAll"); }],
-      ["Select line", function () { var r = lineRange(); cm.setSelection(CodeMirror.Pos(r.first, 0), lineEnd(r.last)); }],
       ["Copy", function () { copyText(selectedOrLine()); }],
       ["Cut", function () {
         var text = selectedOrLine();
@@ -1307,8 +1395,6 @@
         navigator.clipboard.readText().then(function (text) { cm.replaceSelection(text); }, sorry);
       }],
       null,
-      ["Indent", function () { cm.execCommand("indentMore"); }],
-      ["Unindent", function () { cm.execCommand("indentLess"); }],
       ["Duplicate line", function () {
         var r = lineRange(), text = cm.getRange(CodeMirror.Pos(r.first, 0), lineEnd(r.last));
         cm.replaceRange("\n" + text, lineEnd(r.last));
@@ -1325,10 +1411,98 @@
           var line = parseInt(value, 10);
           if (line > 0 && active) { jumpTo(active.path, line); }
         });
-      }],
-      ["Find and replace", openFind]
-    ], anchor);
+      }]
+    ]), anchor);
   }
+
+  // ------------------------------------------------------------------ create table form (SQL)
+  var SQL_TYPES = ["INTEGER", "TEXT", "REAL", "NUMERIC", "BLOB"];
+  function sqlName(name) { return /^[A-Za-z_][A-Za-z0-9_]*$/.test(name) ? name : '"' + name.replace(/"/g, '""') + '"'; }
+  function addColumnRow(column) {
+    column = column || {};
+    var row = el("div", "col-row"), top = el("div", "col-top"), flags = el("div", "col-flags");
+    var name = el("input");
+    name.type = "text"; name.placeholder = "column name"; name.value = column.name || "";
+    name.autocapitalize = "off"; name.setAttribute("autocorrect", "off"); name.spellcheck = false; name.className = "col-name";
+    var type = el("select", "col-type");
+    SQL_TYPES.forEach(function (t) { var option = el("option", "", t); option.value = t; type.appendChild(option); });
+    type.value = column.type || "TEXT";
+    var remove = el("button", "x", "\u2715");
+    remove.type = "button";
+    remove.setAttribute("aria-label", "Remove column");
+    remove.addEventListener("click", function () { row.parentNode.removeChild(row); tableSql(); });
+    top.appendChild(name); top.appendChild(type); top.appendChild(remove);
+    [["pk", "Primary key"], ["nn", "Not empty"], ["ai", "Auto number"], ["uq", "Unique"]].forEach(function (flag) {
+      var label = el("label"), box = el("input");
+      box.type = "checkbox"; box.className = "col-" + flag[0]; box.checked = !!column[flag[0]];
+      label.appendChild(box); label.appendChild(document.createTextNode(flag[1]));
+      flags.appendChild(label);
+    });
+    row.appendChild(top); row.appendChild(flags);
+    row.addEventListener("input", tableSql);
+    row.addEventListener("change", function (event) {
+      // Auto number only exists for a whole-number primary key.
+      if (event.target.className === "col-ai" && event.target.checked) { type.value = "INTEGER"; row.querySelector(".col-pk").checked = true; }
+      tableSql();
+    });
+    $("table-cols").appendChild(row);
+    return name;
+  }
+  function tableSql() {
+    var table = $("table-name").value.trim(), columns = [], problem = "";
+    Array.prototype.forEach.call(document.querySelectorAll("#table-cols .col-row"), function (row) {
+      var name = row.querySelector(".col-name").value.trim();
+      if (!name) { return; }
+      columns.push({ name: name, type: row.querySelector(".col-type").value, pk: row.querySelector(".col-pk").checked,
+        nn: row.querySelector(".col-nn").checked, ai: row.querySelector(".col-ai").checked, uq: row.querySelector(".col-uq").checked });
+    });
+    var keys = columns.filter(function (column) { return column.pk; }), seen = {};
+    columns.forEach(function (column) { var low = column.name.toLowerCase(); if (seen[low]) { problem = "Two columns are called " + column.name + "."; } seen[low] = true; });
+    if (!table) { problem = problem || "Give the table a name."; }
+    if (!columns.length) { problem = problem || "Add at least one column with a name."; }
+    if (keys.length > 1 && keys.some(function (column) { return column.ai; })) { problem = problem || "Auto number works with one primary key only."; }
+    var lines = columns.map(function (column) {
+      var line = "    " + sqlName(column.name) + " " + column.type;
+      if (column.pk && keys.length === 1) { line += " PRIMARY KEY" + (column.ai ? " AUTOINCREMENT" : ""); }
+      if (column.nn && !(column.pk && keys.length === 1)) { line += " NOT NULL"; }
+      if (column.uq && !column.pk) { line += " UNIQUE"; }
+      return line;
+    });
+    if (keys.length > 1) { lines.push("    PRIMARY KEY (" + keys.map(function (column) { return sqlName(column.name); }).join(", ") + ")"); }
+    var text = "CREATE TABLE IF NOT EXISTS " + sqlName(table || "table_name") + " (\n" + lines.join(",\n") + "\n);";
+    $("table-sql").textContent = problem ? problem : text;
+    $("table-sql").className = problem ? "bad" : "";
+    return problem ? null : text;
+  }
+  function openTableForm() {
+    closeMenu();
+    if (!active || extOf(active.path) !== "sql") { toast("Open a .sql file first."); return; }
+    $("table-name").value = "";
+    $("table-cols").textContent = "";
+    addColumnRow({ name: "id", type: "INTEGER", pk: true, ai: true });
+    addColumnRow({ name: "name", type: "TEXT", nn: true });
+    tableSql();
+    $("table-dialog").hidden = false;
+    $("table-name").focus();
+  }
+  function closeTableForm() { $("table-dialog").hidden = true; cm.focus(); }
+  $("table-add").addEventListener("click", function () { addColumnRow().focus(); tableSql(); });
+  $("table-cancel").addEventListener("click", closeTableForm);
+  $("table-name").addEventListener("input", tableSql);
+  $("table-box").addEventListener("submit", function (event) {
+    event.preventDefault();
+    var text = tableSql();
+    if (!text) { toast($("table-sql").textContent, true); return; }
+    $("table-dialog").hidden = true;
+    // At the end of the file, after a blank line, so it never lands inside another statement.
+    var last = cm.lastLine(), end = CodeMirror.Pos(last, cm.getLine(last).length), value = cm.getValue();
+    var lead = !value.trim() ? "" : (/\n\n$/.test(value) ? "" : (/\n$/.test(value) ? "\n" : "\n\n"));
+    cm.replaceRange(lead + text + "\n", end);
+    var from = cm.posFromIndex(cm.getValue().length - text.length - 1), to = cm.posFromIndex(cm.getValue().length - 1);
+    cm.setSelection(from, to);
+    cm.scrollIntoView(to, 60);
+    if ($("table-run").checked) { run(); } else { cm.setCursor(to); cm.focus(); }
+  });
 
   // Find text in every file of the projects folder; tap a result to open it there.
   function searchFiles() {
@@ -1382,24 +1556,41 @@
     }).catch(fail);
   }
 
+  var HELP = [
+    ["\u25B6", "Runs the open file. It turns into a red stop button while the program runs."],
+    ["\u2630", "Your files. Tap \u22EF next to a file to rename, move, delete or download it."],
+    ["\uD83D\uDD0D", "Find and replace in the open file."],
+    ["+", "New file. Pick a name like main.py, notes.sql or page.html."],
+    ["\u2699", "Settings and tools: text size, light or dark, Python packages, console, backup."],
+    [">_", "Shows or hides the output. Type input for a running program in the box at the bottom."]
+  ];
+  function showWelcome() {
+    clearOutput();
+    $("out-title").textContent = "Welcome";
+    setStatus("");
+    $("out-body").appendChild(el("div", "note", "PocketCode Lite in six buttons. Close this with \u2715; Help is under \u2699 any time."));
+    HELP.forEach(function (line) {
+      var row = el("div", "help-row");
+      row.appendChild(el("span", "help-key", line[0]));
+      row.appendChild(el("span", "help-text", line[1]));
+      $("out-body").appendChild(row);
+    });
+    showOutput(true);
+  }
   function showHelp() {
     if (running || starting) { toast("Stop the running program first."); return; }
     clearOutput();
     $("out-title").textContent = "Help";
     setStatus("");
-    var lines = [
-      ["\u25B6", "Runs the open file. It turns red while the program runs; tap it again to stop."],
-      [">_", "Shows or hides this panel. Type input for a running program in the box at the bottom."],
-      ["\u2630", "Files. Tap \u22EF next to a file to rename, delete or download it. Tap a .db file to look inside."],
-      ["\u270E", "First key of the bottom row: select, copy, paste, indent, duplicate or move lines."],
-      ["\u21E5", "Indents, or accepts the highlighted suggestion."],
+    var lines = HELP.concat([
+      ["\u270E", "First key of the bottom row: snippets, copy, paste, duplicate or move lines, go to a line."],
+      ["\u21E5 \u21E4", "Indent and unindent. \u21E5 also accepts the highlighted suggestion."],
       ["Line numbers", "Tap one to select that line."],
       ["Errors", "A red bar shows a syntax error while you type. After a run, tap an underlined line in the error to jump to it."],
-      [".sql", "Runs on a SQLite database file next to it with the same name."],
+      [".sql", "Runs on a SQLite database file next to it with the same name. Select part of the file to run only that part. The + table key builds a CREATE TABLE for you."],
       [".html", "Opens in your browser. Keep that tab: it reloads by itself when you change the file."],
-      ["Packages", "Menu \u2192 Python packages installs any library from pypi.org."],
       ["Your files", info.root]
-    ];
+    ]);
     lines.forEach(function (line) {
       var row = el("div", "help-row");
       row.appendChild(el("span", "help-key", line[0]));
@@ -1575,7 +1766,7 @@
       var wanted = tabs.filter(function (t) { return t.path === saved.active; })[0];
       if (wanted) { activate(wanted); }
       if (!tabs.length) { return openFile("hello.py", true); }
-    });
+    }).then(function () { if (!saved.welcomed) { showWelcome(); remember(); } });
   }).catch(fail).then(function () {
     renderTabs();
     fit();
