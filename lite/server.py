@@ -13,6 +13,7 @@ this address on the device can run code as you. Requests from web pages on other
 
 import argparse
 import codecs
+import hashlib
 import html
 import json
 import math
@@ -173,6 +174,7 @@ class Proc:
                     pass
 
     closed = False
+    eof_text = ""
 
     def _wait(self):
         """The run is over when the program itself exits, even if a background child it
@@ -222,7 +224,7 @@ class Proc:
                 return
             try:
                 if self.master is not None:
-                    os.write(self.master, b"\x04")
+                    os.write(self.master, b"\x04" + self.eof_text.encode("utf-8"))
                 else:
                     self.popen.stdin.close()
             except (OSError, ValueError):
@@ -364,14 +366,24 @@ def run_sql(full, text):
     # Autocommit: each statement is saved at once, and BEGIN / COMMIT / ROLLBACK in the file
     # behave exactly as written.
     connection = sqlite3.connect(database, timeout=5, isolation_level=None)
+    connection.text_factory = lenient_text
+    statements = [(statement, strip_sql_comments(statement)) for statement in split_sql(text)]
+    # One transaction around the whole file makes a long list of INSERTs fast on phone storage.
+    # A file that manages transactions or settings itself is run exactly as written.
+    own = any((bare.split(None, 1) or [""])[0].lower().rstrip(";") in OWN_TRANSACTION for _, bare in statements)
+    quiet = 0
     # A query that would run for minutes (a forgotten join condition) is stopped.
     deadline = time.time() + SQL_SECONDS
     connection.set_progress_handler(lambda: 1 if time.time() > deadline else 0, 20000)
     try:
-        for statement in split_sql(text):
-            bare = strip_sql_comments(statement)
+        if not own:
+            connection.execute("BEGIN")
+        for statement, bare in statements:
             if not bare or bare == ";":
                 continue
+            if time.time() > deadline:
+                results.append({"sql": bare, "error": "Stopped: the file ran longer than %d seconds. What ran before this is saved." % SQL_SECONDS})
+                break
             first = bare.split(None, 1)[0].lower() if bare.split() else ""
             if bare.startswith("."):
                 results.append({"sql": bare, "error": "Dot commands such as %s only work in the sqlite3 program, not here." % bare.split()[0]})
@@ -391,7 +403,10 @@ def run_sql(full, text):
                     message = "OK"
                     if first in ("insert", "update", "delete", "replace") and cursor.rowcount >= 0:
                         message = "OK, %d row%s changed" % (cursor.rowcount, "" if cursor.rowcount == 1 else "s")
-                    results.append({"sql": bare, "message": message})
+                    if len(results) >= 200:
+                        quiet += 1   # thousands of "OK" lines would only bury the results
+                    else:
+                        results.append({"sql": bare, "message": message})
             except sqlite3.Error as error:
                 message = str(error)
                 if time.time() > deadline:
@@ -401,11 +416,24 @@ def run_sql(full, text):
     finally:
         try:
             if connection.in_transaction:
-                connection.rollback()  # a BEGIN the file never finished
+                if own:
+                    connection.rollback()  # a BEGIN the file never finished
+                else:
+                    connection.commit()    # everything that ran, as when each statement saved itself
         except sqlite3.Error:
             pass
         connection.close()
+    if quiet:
+        results.append({"sql": "", "message": "%d more statement%s ran OK (not listed)" % (quiet, "" if quiet == 1 else "s")})
     return {"database": rel(database), "results": results}
+
+
+OWN_TRANSACTION = {"begin", "commit", "end", "rollback", "savepoint", "release", "pragma", "vacuum", "attach", "detach"}
+MAX_CELL = 2000
+
+
+def lenient_text(data):
+    return data.decode("utf-8", "replace")
 
 
 def cell_text(value):
@@ -415,7 +443,15 @@ def cell_text(value):
         return "<%d bytes>" % len(value)
     if isinstance(value, float) and not math.isfinite(value):
         return str(value)   # Infinity and NaN are not valid JSON numbers
-    return value if isinstance(value, (int, float)) else str(value)
+    if isinstance(value, int):
+        # Past 2**53 the page's numbers lose digits: send those as text.
+        return value if abs(value) <= 9007199254740991 else str(value)
+    if isinstance(value, float):
+        return value
+    text = str(value)
+    if len(text) > MAX_CELL:
+        text = text[:MAX_CELL] + " … (%d characters in all)" % len(text)
+    return text
 
 
 def quote_name(name):
@@ -428,9 +464,10 @@ def browse_db(relative, table):
     if not os.path.isfile(full):
         raise ApiError("No such file.", 404)
     try:
-        connection = sqlite3.connect("file:" + full.replace("?", "%3f").replace("#", "%23") + "?mode=ro", uri=True, timeout=5)
+        connection = sqlite3.connect("file:" + quote(full) + "?mode=ro", uri=True, timeout=5)
     except sqlite3.Error as error:
         raise ApiError("Cannot open that database: %s" % error)
+    connection.text_factory = lenient_text
     try:
         names = [row[0] for row in connection.execute(
             "select name from sqlite_master where type in ('table','view') and name not like 'sqlite_%' order by name")]
@@ -457,7 +494,12 @@ def browse_db(relative, table):
             "more": len(rows) > MAX_ROWS,
         }
     except sqlite3.DatabaseError as error:
-        raise ApiError("That is not a SQLite database: %s" % error)
+        message = str(error)
+        if "locked" in message or "busy" in message:
+            raise ApiError("The database is in use by a running program. Try again when it has finished.")
+        if "not a database" in message or "malformed" in message:
+            raise ApiError("That is not a SQLite database, or it is damaged: %s" % message)
+        raise ApiError("Cannot read this: %s" % message)
     finally:
         connection.close()
 
@@ -474,7 +516,7 @@ def check_syntax(relative, text):
             return {"errors": [{"line": 1, "column": 1, "message": str(error)}]}
     elif ext == ".json" and text.strip():
         try:
-            json.loads(text)
+            json.loads(text.lstrip("\ufeff"))
         except ValueError as error:
             return {"errors": [{"line": getattr(error, "lineno", 1), "column": getattr(error, "colno", 1), "message": getattr(error, "msg", str(error))}]}
     return {"errors": []}
@@ -484,9 +526,11 @@ def console(kind, command, relative):
     """An interactive Python prompt, or one shell command, in a project folder."""
     cwd = safe_path(relative)
     if not os.path.isdir(cwd):
-        cwd = ROOT
+        raise ApiError("That folder no longer exists. Open the files drawer and pick a folder.")
     if kind == "python":
-        return start_proc([sys.executable, "-u", "-i", "-q"], cwd, "Python console", terminal=True)
+        key = start_proc([sys.executable, "-u", "-i", "-q"], cwd, "Python console", terminal=True)
+        get_proc(key).eof_text = "exit()\n"   # some Python builds ignore Ctrl+D at their prompt
+        return key
     command = command.strip()
     if not command:
         raise ApiError("Type a command.")
@@ -527,6 +571,8 @@ def termux_package_for(name):
     """Termux ships some compiled Python packages (numpy, pandas...) itself; pip cannot build them on a phone."""
     if not IS_TERMUX or not which("apt-cache"):
         return None
+    if re.search(r"[=<>~]", name):
+        return None   # a specific version was asked for: only pip can do that
     base = re.split(r"[\[=<>~]", name)[0].lower()
     for candidate in ("python-" + base, base if base in ("matplotlib",) else None):
         if not candidate:
@@ -556,6 +602,16 @@ def install_package(name):
 def uninstall_package(name):
     if not PACKAGE_NAME.match(name):
         raise ApiError("That does not look like a package name.")
+    base = re.split(r"[\[=<>~]", name)[0].lower()
+    if IS_TERMUX and which("dpkg"):
+        # Installed through Termux (numpy, pandas...): remove it the same way, or Termux
+        # still believes it is there and refuses to install it again.
+        try:
+            known = subprocess.run(["dpkg", "-s", "python-" + base], capture_output=True, timeout=20)
+            if known.returncode == 0 and b"install ok installed" in known.stdout:
+                return start_proc(["pkg", "uninstall", "-y", "python-" + base], ROOT, "pkg uninstall python-" + base)
+        except (OSError, subprocess.TimeoutExpired):
+            pass
     arguments = ["uninstall", "-y", name]
     if not IS_TERMUX and not in_virtualenv() and externally_managed():
         arguments.insert(1, "--break-system-packages")
@@ -575,6 +631,8 @@ def externally_managed():
 def list_packages():
     try:
         done = subprocess.run(pip_command("list", "--format=json"), capture_output=True, timeout=60)
+        if done.returncode != 0:
+            raise ValueError("pip failed")
         packages = json.loads(done.stdout.decode("utf-8", "replace") or "[]")
     except (OSError, ValueError, subprocess.TimeoutExpired):
         raise ApiError("pip is not working. " + ("In Termux run: pkg install python-pip" if IS_TERMUX else "Install python3-pip first."))
@@ -635,14 +693,36 @@ def wait_version(seen, seconds):
         return VERSION[0]
 
 
+def format_json(text):
+    """Re-indent JSON without changing what it says: numbers keep their digits, and a file
+    with a repeated key is refused instead of silently losing one."""
+    mark = "\x00number:"
+
+    def pairs(items):
+        keys = [key for key, _ in items]
+        if len(set(keys)) != len(keys):
+            repeated = next(key for key in keys if keys.count(key) > 1)
+            raise ApiError("The key \"%s\" appears twice in one object. Fix that first; formatting would drop one." % repeated)
+        return dict(items)
+
+    def constant(name):
+        raise ApiError("%s is not valid JSON." % name)
+
+    bom = "\ufeff" if text.startswith("\ufeff") else ""
+    try:
+        data = json.loads(text.lstrip("\ufeff"), parse_float=lambda digits: mark + digits, object_pairs_hook=pairs, parse_constant=constant)
+    except ValueError as error:
+        raise ApiError("Not valid JSON: %s" % error)
+    out = json.dumps(data, indent=2, ensure_ascii=False)
+    out = re.sub(r'"\\u0000number:([-+0-9.eE]+)"', r"\1", out)
+    return bom + out + "\n"
+
+
 def format_file(relative, text):
     """Tidy a file: JSON with the standard library, Python with black when it is installed."""
     ext = os.path.splitext(relative)[1].lower()
     if ext == ".json":
-        try:
-            return {"text": json.dumps(json.loads(text), indent=2, ensure_ascii=False) + "\n"}
-        except ValueError as error:
-            raise ApiError("Not valid JSON: %s" % error)
+        return {"text": format_json(text)}
     if ext == ".py":
         try:
             done = subprocess.run([sys.executable, "-m", "black", "-q", "-"], input=text.encode("utf-8"), capture_output=True, timeout=60)
@@ -664,7 +744,7 @@ def list_dir(relative):
         raise ApiError("No such folder.", 404)
     entries = []
     for name in os.listdir(full):
-        if name in SKIP_NAMES or is_scratch(name):
+        if name == "__pycache__" or is_scratch(name):
             continue
         path = os.path.join(full, name)
         is_dir = os.path.isdir(path)
@@ -775,6 +855,8 @@ def is_inside(full):
 def read_file(relative):
     full = safe_path(relative)
     if not os.path.isfile(full):
+        if "\ufffd" in relative:
+            raise ApiError("This name has characters that are not valid text. Rename it first.", 404)
         raise ApiError("No such file.", 404)
     if os.path.getsize(full) > MAX_FILE:
         raise ApiError("That file is too large to edit here (over 2 MB).")
@@ -789,13 +871,20 @@ def read_file(relative):
         raise ApiError("That file is not UTF-8 text, so it cannot be edited here without damaging it.")
     crlf = "\r\n" in text
     # The editor counts a lone "\r" as a line break too, so give it the text it would make of it.
-    return {"path": rel(full), "text": text.replace("\r\n", "\n").replace("\r", "\n"), "crlf": crlf}
+    return {"path": rel(full), "text": text.replace("\r\n", "\n").replace("\r", "\n"), "crlf": crlf, "stamp": content_stamp(data)}
+
+
+def content_stamp(data):
+    """Names the exact bytes of a file. The page sends it back with a save, so the server can
+    tell whether the file is still what that page loaded. A program that rewrites a file
+    with the same content does not count as a change."""
+    return hashlib.sha1(data).hexdigest()[:20]
 
 
 WRITE_LOCK = threading.Lock()
 
 
-def write_file(relative, text, crlf=False):
+def write_file(relative, text, crlf=False, stamp=""):
     full = safe_path(relative)
     if full == ROOT or os.path.isdir(full):
         raise ApiError("That is a folder.")
@@ -808,6 +897,16 @@ def write_file(relative, text, crlf=False):
     # One save at a time, each through its own temporary file: two saves of the same file
     # (autosave and Run, a double tap) can never mix their contents.
     with WRITE_LOCK:
+        # Another tab, the app, or a program changed the file since this page loaded it:
+        # do not silently replace that work.
+        if stamp and os.path.isfile(full):
+            try:
+                with open(full, "rb") as current:
+                    on_disk = current.read(MAX_FILE + 1)
+            except OSError:
+                on_disk = None
+            if on_disk is not None and on_disk != data and content_stamp(on_disk) != stamp:
+                raise ApiError("This file was changed somewhere else.", 409)
         os.makedirs(folder, exist_ok=True)
         handle, temporary = tempfile.mkstemp(prefix=".pocketcode-", suffix=".tmp", dir=folder)
         try:
@@ -827,8 +926,9 @@ def write_file(relative, text, crlf=False):
             except OSError:
                 pass
             raise
+        new_stamp = content_stamp(data)
     bump_version()
-    return {"path": rel(full)}
+    return {"path": rel(full), "stamp": new_stamp}
 
 
 def entry_path(relative):
@@ -845,6 +945,8 @@ def check_new_name(relative):
     name = os.path.basename((relative or "").rstrip("/"))
     if not name or name in (".", "..") or "\0" in relative:
         raise ApiError("Give it a name.")
+    if name == "__pycache__" or is_scratch(name):
+        raise ApiError("PocketCode uses that name itself. Pick another.")
 
 
 def create(relative, is_dir):
@@ -860,13 +962,33 @@ def create(relative, is_dir):
     return {"path": rel(full)}
 
 
+def duplicate(relative):
+    """A copy next to the file: notes.txt -> notes copy.txt, notes copy 2.txt ..."""
+    full = safe_path(relative)
+    if not os.path.isfile(full):
+        raise ApiError("Only files can be duplicated.")
+    stem, ext = os.path.splitext(full)
+    target, number = "%s copy%s" % (stem, ext), 2
+    while os.path.lexists(target):
+        target = "%s copy %d%s" % (stem, number, ext)
+        number += 1
+    shutil.copy2(full, target)
+    return {"path": rel(target)}
+
+
 def rename(source, target):
     check_new_name(target)
     old, new = entry_path(source), entry_path(target)
     if not os.path.lexists(old):
         raise ApiError("No such file.", 404)
     if os.path.lexists(new):
-        raise ApiError("Something with that name already exists.")
+        # main.py -> Main.py on phone storage that ignores case is the same file: allowed.
+        try:
+            same = os.path.samefile(old, new) and old != new
+        except OSError:
+            same = False
+        if not same:
+            raise ApiError("Something with that name already exists.")
     if (new + os.sep).startswith(old + os.sep):
         raise ApiError("A folder cannot be moved into itself.")
     os.makedirs(os.path.dirname(new), exist_ok=True)
@@ -991,7 +1113,12 @@ class Handler(BaseHTTPRequestHandler):
             handle.close()
 
     def body_json(self):
-        length = int(self.headers.get("Content-Length") or 0)
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            length = -1
+        if length < 0:
+            raise ApiError("Bad request.")
         if length > MAX_UPLOAD * 2:
             raise ApiError("Request too large.", 413)
         raw = self.rfile.read(length) if length else b"{}"
@@ -1009,13 +1136,14 @@ class Handler(BaseHTTPRequestHandler):
         self.do_GET()
 
     def do_GET(self):
+        path = ""
         try:
             if not self.allowed_host():
                 raise ApiError("Forbidden.", 403)
             url = urlparse(self.path)
             path, query = unquote(url.path), {k: v[0] for k, v in parse_qs(url.query).items()}
             if path == "/healthz":
-                self.send_json({"status": "alive", "app": "pocketcode-lite"})
+                self.send_json({"status": "alive", "app": "pocketcode-lite", "pid": os.getpid()})
             elif path == "/":
                 self.send_file(os.path.join(WEB, "index.html"))
             elif path.startswith("/static/"):
@@ -1098,27 +1226,31 @@ class Handler(BaseHTTPRequestHandler):
 
     def api_post(self, path, data):
         if path == "/api/file":
-            return write_file(str(data.get("path", "")), str(data.get("text", "")), bool(data.get("crlf")))
+            return write_file(str(data.get("path", "")), str(data.get("text", "")), bool(data.get("crlf")), str(data.get("stamp") or ""))
         if path == "/api/new":
             return create(str(data.get("path", "")), bool(data.get("dir")))
+        if path == "/api/copy":
+            return duplicate(str(data.get("path", "")))
         if path == "/api/rename":
             return rename(str(data.get("from", "")), str(data.get("to", "")))
         if path == "/api/delete":
             return delete(str(data.get("path", "")))
         if path == "/api/run":
             relative = str(data.get("path", ""))
+            stamp = ""
             if "text" in data:
-                write_file(relative, str(data["text"]), bool(data.get("crlf")))
+                stamp = write_file(relative, str(data["text"]), bool(data.get("crlf")), str(data.get("stamp") or ""))["stamp"]
             full = safe_path(relative)
             if not os.path.isfile(full):
                 raise ApiError("No such file.", 404)
             ext = os.path.splitext(full)[1].lower()
             if ext in (".html", ".htm"):
-                return {"open": self.preview_address(rel(full))}
+                return {"open": self.preview_address(rel(full)), "stamp": stamp}
             if ext == ".sql":
-                with open(full, encoding="utf-8", errors="replace") as handle:
-                    return {"sql": run_sql(full, handle.read())}
-            return {"id": start_proc(runner_for(full, split_args(str(data.get("args", "")))), os.path.dirname(full), os.path.basename(full), terminal=True)}
+                with open(full, encoding="utf-8-sig", errors="replace") as handle:
+                    return {"sql": run_sql(full, handle.read()), "stamp": stamp}
+            key = start_proc(runner_for(full, split_args(str(data.get("args", "")))), os.path.dirname(full), os.path.basename(full), terminal=True)
+            return {"id": key, "stamp": stamp}
         if path == "/api/stdin":
             proc = get_proc(data.get("id", ""))
             if data.get("eof"):
@@ -1170,7 +1302,7 @@ class PreviewHandler(Handler):
             if not self.allowed_host() or self.cross_site():
                 raise ApiError("Forbidden.", 403)
             url = urlparse(self.path)
-            path = unquote(url.path)
+            path = unquote(url.path, errors="surrogateescape")   # file names that are not UTF-8
             if path == "/__pocketcode/version":
                 seen = parse_qs(url.query).get("seen", [""])[0]
                 version = wait_version(int(seen), 25) if seen.isdigit() else VERSION[0]
@@ -1181,7 +1313,7 @@ class PreviewHandler(Handler):
                 index = os.path.join(full, "index.html")
                 if not os.path.isfile(index):
                     names = sorted(n for n in os.listdir(full) if n not in SKIP_NAMES and not n.startswith("."))
-                    links = "".join('<li><a href="%s">%s</a></li>' % (quote(n) + ("/" if os.path.isdir(os.path.join(full, n)) else ""), html_escape(n)) for n in names)
+                    links = "".join('<li><a href="%s">%s</a></li>' % (quote(os.fsencode(n)) + ("/" if os.path.isdir(os.path.join(full, n)) else ""), html_escape(os.fsencode(n).decode("utf-8", "replace"))) for n in names)
                     page = "<!doctype html><meta name=viewport content='width=device-width'><title>Files</title><ul style='font:16px/2 sans-serif'>%s</ul>" % links
                     self.send_bytes(200, page.encode("utf-8"), "text/html; charset=utf-8")
                     return

@@ -81,20 +81,21 @@ pid_alive() { # pid_alive <pid-file>
   if [ -r "/proc/$pid/cmdline" ]; then
     cmdline=$(tr '\0' ' ' <"/proc/$pid/cmdline" 2>/dev/null || true)
     case "$cmdline" in
-      *code-server* | *pocketcode*) return 0 ;;
+      *code-server* | *lite/server.py*) return 0 ;;
       *) return 1 ;;
     esac
   fi
   return 0
 }
 
-is_healthy() { curl -fsS -m 2 -o /dev/null "$(url)/healthz" 2>/dev/null; }
+# --noproxy: a proxy set in the environment must not be asked for an address on this device.
+is_healthy() { curl -fsS --noproxy '*' -m 2 -o /dev/null "$(url)/healthz" 2>/dev/null; }
 lite_url() { echo "http://127.0.0.1:$LITE_PORT"; }
 python_bin() { command -v python3 2>/dev/null || command -v python 2>/dev/null || true; }
 lite_healthy() {
   local py
   if command -v curl >/dev/null 2>&1; then
-    curl -fsS -m 3 "$(lite_url)/healthz" 2>/dev/null | grep -q pocketcode-lite
+    curl -fsS --noproxy '*' -m 3 "$(lite_url)/healthz" 2>/dev/null | grep -q pocketcode-lite
     return
   fi
   py=$(python_bin)
@@ -107,6 +108,18 @@ try:
 except Exception:
     sys.exit(1)
 PY
+}
+# A live server whose PID file is gone (deleted, or a start that gave up too early): the
+# server reports its own process ID, so stop and status work again.
+lite_adopt() {
+  local pid=""
+  lite_running && return 0
+  command -v curl >/dev/null 2>&1 || return 1
+  pid=$(curl -fsS --noproxy '*' -m 3 "$(lite_url)/healthz" 2>/dev/null | sed -n 's/.*"pid": *\([0-9][0-9]*\).*/\1/p' || true)
+  [ -n "$pid" ] || return 1
+  mkdir -p "$(dirname "$LITE_PID_FILE")"
+  echo "$pid" >"$LITE_PID_FILE"
+  lite_running
 }
 # A busy phone can miss one check: ask a few times before deciding a live server is gone.
 lite_answers() {
@@ -222,6 +235,7 @@ stop_tree() {
 
 cmd_stop() {
   local stopped=0
+  lite_adopt || true
   # The code-server launcher can be a wrapper script, so stop the whole process tree.
   if is_running; then
     stop_tree "$PID_FILE"
@@ -251,6 +265,7 @@ stop_ide() {
 cmd_lite() {
   local py i
   if lite_answers; then
+    lite_adopt || true
     echo "[ OK ] PocketCode Lite is already running: $(lite_url)"
     return 0
   fi
@@ -285,6 +300,11 @@ cmd_lite() {
     fi
     sleep 1
   done
+  if lite_running; then
+    echo "[FAIL] PocketCode Lite was started but is not answering yet. Wait a moment, then run: pocketcode status"
+    echo "       To give up: pocketcode stop"
+    return 1
+  fi
   rm -f "$LITE_PID_FILE"
   echo "[FAIL] PocketCode Lite did not start. Last log lines ($LITE_LOG_FILE):"
   tail -n 15 "$LITE_LOG_FILE" 2>/dev/null || true

@@ -96,12 +96,29 @@ if ! grep -qF '# pocketcode: PATH' "$HOME/.bashrc" 2>/dev/null; then
 fi
 ok "$BIN_DIR on PATH (~/.bashrc)"
 
+install_cli() {
+  install -m 755 "$REPO/bin/pocketcode" "$BIN_DIR/pocketcode"
+  cp "$REPO/installer/extensions.txt" "$REPO/installer/extensions-db.txt" "$REPO/installer/extensions-ai.txt" "$SHARE/"
+  # PocketCode Lite (the small phone-first editor) and the samples it copies on first start.
+  mkdir -p "$SHARE/lite" "$SHARE/samples"
+  cp -R "$REPO/lite/." "$SHARE/lite/"
+  cp -R "$REPO/samples/." "$SHARE/samples/"
+}
+# PocketCode Lite needs only Python. If the full IDE cannot be installed, still leave the user
+# with a working editor instead of nothing.
+lite_fallback() {
+  mkdir -p "$BIN_DIR" "$SHARE"
+  if install_cli >>"$LOG" 2>&1; then
+    echo "[ OK ] PocketCode Lite (the light editor) is installed anyway. Start it with: pocketcode lite"
+  fi
+}
+
 echo "== 2. code-server =="
 install_code_server() { curl -fsSL https://code-server.dev/install.sh | sh; }
 if command -v code-server >/dev/null 2>&1; then
   ok "code-server $(code-server --version 2>/dev/null | head -n 1 | cut -d' ' -f1) (already installed)"
 else
-  step "code-server" install_code_server || die "code-server did not install. See $LOG"
+  step "code-server" install_code_server || { lite_fallback; die "code-server did not install. See $LOG"; }
 fi
 
 echo "== 3. Settings =="
@@ -152,14 +169,6 @@ else
 fi
 
 echo "== 7. pocketcode command =="
-install_cli() {
-  install -m 755 "$REPO/bin/pocketcode" "$BIN_DIR/pocketcode"
-  cp "$REPO/installer/extensions.txt" "$REPO/installer/extensions-db.txt" "$REPO/installer/extensions-ai.txt" "$SHARE/"
-  # PocketCode Lite (the small phone-first editor) and the samples it copies on first start.
-  mkdir -p "$SHARE/lite" "$SHARE/samples"
-  cp -R "$REPO/lite/." "$SHARE/lite/"
-  cp -R "$REPO/samples/." "$SHARE/samples/"
-}
 step "pocketcode -> $BIN_DIR/pocketcode" install_cli || true
 
 echo "== 8. code-server config =="

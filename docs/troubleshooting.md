@@ -325,7 +325,9 @@ Both installers are safe to run again. They back up `settings.json` before repla
 
 **"[… characters of output skipped …]" appears.** The program printed faster than a phone can show. The newest output is kept; write to a file if you need all of it.
 
-**End does nothing in the Python console.** Type `exit()` and tap Send, or tap Stop.
+**"… was changed somewhere else" appears.** The same file was changed in another browser tab, in the PocketCode app, or by a program, while this tab had edits of its own. **Keep mine** saves what is on this screen over it. **Cancel** loads the other version (Undo, the ↶ key, brings your text back). To avoid it, keep the editor open in one place only.
+
+**The installer said code-server failed.** PocketCode Lite is installed anyway and needs only Python: run `pocketcode lite`. The full IDE is optional.
 
 **My program waits forever for input.** Type the input in the box under the output and tap **Send**. If the program reads until the end of input (for example `sys.stdin.read()`), tap **End** after the last line.
 

@@ -88,10 +88,30 @@ if [ ! -f "$REPO/installer/extensions.txt" ]; then
   fi
 fi
 
+install_cli() {
+  install -m 755 "$REPO/bin/pocketcode" "$BIN_DIR/pocketcode"
+  # Termux has no /usr/bin/env; point the shebang at Termux's bash.
+  sed -i "1s|.*|#!$PREFIX/bin/bash|" "$BIN_DIR/pocketcode"
+  cp "$REPO/installer/extensions.txt" "$REPO/installer/extensions-db.txt" "$REPO/installer/extensions-ai.txt" "$SHARE/"
+  # PocketCode Lite (the small phone-first editor) and the samples it copies on first start.
+  mkdir -p "$SHARE/lite" "$SHARE/samples"
+  cp -R "$REPO/lite/." "$SHARE/lite/"
+  cp -R "$REPO/samples/." "$SHARE/samples/"
+}
+# PocketCode Lite needs only Python. If the full IDE cannot be installed, still leave the user
+# with a working editor instead of nothing.
+lite_fallback() {
+  mkdir -p "$BIN_DIR" "$SHARE"
+  command -v python >/dev/null 2>&1 || pkg_install python >>"$LOG" 2>&1 || true
+  if install_cli >>"$LOG" 2>&1; then
+    echo "[ OK ] PocketCode Lite (the light editor) is installed anyway. Start it with: pocketcode lite"
+  fi
+}
+
 echo "== 1. Packages =="
 step "pkg update" pkg update -y || true
 step "pkg upgrade" pkg upgrade -y -o Dpkg::Options::=--force-confold || true
-step "tur-repo" pkg_install tur-repo || die "tur-repo is required for code-server"
+step "tur-repo" pkg_install tur-repo || { lite_fallback; die "tur-repo is required for code-server"; }
 step "pkg update (with tur-repo)" pkg update -y || true
 for p in python python-pip ruff nodejs-lts sqlite postgresql redis git ripgrep openssh curl; do
   step "$p" pkg_install "$p" || true
@@ -104,7 +124,7 @@ echo "== 2. code-server =="
 if command -v code-server >/dev/null 2>&1; then
   ok "code-server (already installed)"
 else
-  step "code-server" pkg_install code-server || die "code-server did not install. See $LOG"
+  step "code-server" pkg_install code-server || { lite_fallback; die "code-server did not install. See $LOG"; }
 fi
 if pick_cs_mode >>"$LOG" 2>&1; then
   if [ "$CS_MODE" = node ]; then
@@ -113,6 +133,7 @@ if pick_cs_mode >>"$LOG" 2>&1; then
     ok "code-server starts"
   fi
 else
+  lite_fallback
   die "code-server does not start, with its own node or with Termux's. See $LOG"
 fi
 step "android-as-linux.js shim" cp "$REPO/installer/android-as-linux.js" "$SHIM" || die "could not install the platform shim"
@@ -182,16 +203,6 @@ else
 fi
 
 echo "== 7. pocketcode command =="
-install_cli() {
-  install -m 755 "$REPO/bin/pocketcode" "$BIN_DIR/pocketcode"
-  # Termux has no /usr/bin/env; point the shebang at Termux's bash.
-  sed -i "1s|.*|#!$PREFIX/bin/bash|" "$BIN_DIR/pocketcode"
-  cp "$REPO/installer/extensions.txt" "$REPO/installer/extensions-db.txt" "$REPO/installer/extensions-ai.txt" "$SHARE/"
-  # PocketCode Lite (the small phone-first editor) and the samples it copies on first start.
-  mkdir -p "$SHARE/lite" "$SHARE/samples"
-  cp -R "$REPO/lite/." "$SHARE/lite/"
-  cp -R "$REPO/samples/." "$SHARE/samples/"
-}
 step "pocketcode -> $BIN_DIR/pocketcode" install_cli || true
 
 echo "== 8. code-server config =="

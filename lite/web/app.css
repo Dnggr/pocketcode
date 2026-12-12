@@ -213,3 +213,6 @@ html.light #keys button, html.light .entry, html.light .pkg, html.light .db-tabl
 html.light .entry .name.dir, html.light #out-body .link, html.light .db-table .tname { color: #0b62b8; }
 html.light #problem { background: #fde8e8; color: #a01919; border-bottom-color: #f3bcbc; }
 html.light .line-error { background: #ffd6d688; }
+
+table.grid td.open { white-space: pre-wrap; word-break: break-word; max-width: 80vw; overflow: visible; }
+.sql-text.open { white-space: pre-wrap; word-break: break-word; overflow: visible; }

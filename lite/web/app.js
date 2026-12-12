@@ -22,7 +22,11 @@
     return fetch(path, options).then(function (response) {
       keepBytes -= kept;
       return response.json().catch(function () { return { error: "Bad answer from the server." }; }).then(function (data) {
-        if (!response.ok || data.error) { throw new Error(data.error || "Request failed (" + response.status + ")"); }
+        if (!response.ok || data.error) {
+          var problem = new Error(data.error || "Request failed (" + response.status + ")");
+          problem.status = response.status;
+          throw problem;
+        }
         return data;
       });
     }, function () {
@@ -34,7 +38,10 @@
   }
   var get = function (path) { return api("GET", path); };
   var post = function (path, body) { return api("POST", path, body || {}); };
-  var q = encodeURIComponent;
+  // A file name that is not valid text cannot go into an address; the server then explains.
+  var q = function (text) {
+    try { return encodeURIComponent(text); } catch (error) { return encodeURIComponent(String(text).replace(/[\ud800-\udfff]/g, "\ufffd")); }
+  };
 
   // ------------------------------------------------------------------ small UI helpers
 
@@ -65,7 +72,7 @@
       $("dialog-input").value = initial || "";
       $("dialog-ok").textContent = okLabel || "OK";
       $("dialog").hidden = false;
-      if (dialogDone) { dialogDone(null); }   // a second question replaces the first, which counts as cancelled
+      if (dialogDone) { dialogDone(undefined); }   // a second question replaces the first: neither OK nor Cancel
       dialogDone = resolve;
       if (withInput) {
         $("dialog-input").focus();
@@ -262,7 +269,7 @@
       delete opening[path];
       var again = tabs.filter(function (t) { return t.path === file.path; })[0];
       if (again) { activate(again); return again; }
-      var tab = { path: file.path, saved: file.text, doc: CodeMirror.Doc(file.text, MODES[extOf(file.path)] || null), timer: 0, crlf: !!file.crlf };
+      var tab = { path: file.path, saved: file.text, doc: CodeMirror.Doc(file.text, MODES[extOf(file.path)] || null), timer: 0, crlf: !!file.crlf, stamp: file.stamp || "" };
       tab.doc.on("change", function () {
         markDirty(tab);
         clearTimeout(tab.timer);
@@ -282,8 +289,15 @@
   function refreshTabs() {
     tabs.forEach(function (tab) {
       if (tab.doc.getValue() !== tab.saved) { return; }
-      get("/api/file?path=" + q(tab.path)).then(function (file) {
-        if (file.text === tab.saved || tab.doc.getValue() !== tab.saved) { return; }
+      // In line behind saves and runs of this file: an answer that left the server before a
+      // newer save must never arrive after it and put old text back.
+      tab.chain = (tab.chain || Promise.resolve()).then(function () {
+        if (tab.doc.getValue() !== tab.saved || tabs.indexOf(tab) < 0) { return null; }
+        return get("/api/file?path=" + q(tab.path));
+      }).then(function (file) {
+        if (!file || tab.doc.getValue() !== tab.saved) { return; }
+        tab.stamp = file.stamp || "";
+        if (file.text === tab.saved) { return; }
         var cursor = tab.doc.getCursor(), scroll = tab === active ? cm.getScrollInfo() : null;
         tab.saved = file.text;
         tab.crlf = !!file.crlf;
@@ -304,12 +318,14 @@
     tab.chain = (tab.chain || Promise.resolve()).then(function () {
       var text = tab.doc.getValue();
       if (text === tab.saved) { return true; }
-      return api("POST", "/api/file", { path: tab.path, text: text, crlf: tab.crlf }, keep).then(function () {
+      return api("POST", "/api/file", { path: tab.path, text: text, crlf: tab.crlf, stamp: tab.stamp }, keep).then(function (answer) {
         tab.saved = text;
+        tab.stamp = answer.stamp || "";
         tab.failed = false;
         markDirty(tab);
         return true;
       }, function (error) {
+        if (error.status === 409) { conflict(tab); return false; }
         if (!tab.failed) { fail(error); }   // say it once, then keep trying quietly
         tab.failed = true;
         clearTimeout(tab.timer);
@@ -318,6 +334,29 @@
       });
     });
     return tab.chain;
+  }
+
+  // The file changed on disk while this tab had its own edits: the user decides which wins.
+  function conflict(tab) {
+    if (tab.asking || tabs.indexOf(tab) < 0) { return; }
+    tab.asking = true;
+    openDialog(baseName(tab.path) + " was changed somewhere else (another tab, the app, or a program).\n\nKeep mine: save what is on this screen over it.\nCancel: load the other version here.", "", false, "Keep mine").then(function (choice) {
+      tab.asking = false;
+      if (choice === true) {
+        tab.stamp = "";
+        return saveNow(tab);
+      }
+      if (choice === null) {
+        return get("/api/file?path=" + q(tab.path)).then(function (file) {
+          tab.saved = file.text;
+          tab.stamp = file.stamp || "";
+          tab.crlf = !!file.crlf;
+          tab.doc.setValue(file.text);   // Undo brings the old text back
+          clearTimeout(tab.timer);
+          markDirty(tab);
+        }).catch(fail);
+      }
+    });
   }
 
   function closeTab(tab) {
@@ -342,6 +381,7 @@
   // Save when the app goes to the background: Android may kill the page without warning.
   document.addEventListener("visibilitychange", function () {
     if (document.hidden) { tabs.forEach(function (tab) { saveNow(tab, true); }); }
+    else { refreshTabs(); }   // another tab or app may have changed the files meanwhile
   });
 
   // ------------------------------------------------------------------ completion
@@ -655,12 +695,16 @@
   var MODULE_PACKAGES = { cv2: "opencv-python", PIL: "pillow", bs4: "beautifulsoup4", yaml: "pyyaml", sklearn: "scikit-learn",
     dotenv: "python-dotenv", dateutil: "python-dateutil", serial: "pyserial", psycopg2: "psycopg2-binary", Crypto: "pycryptodome",
     telegram: "python-telegram-bot", discord: "discord.py", docx: "python-docx", jwt: "pyjwt", attr: "attrs" };
+  var POPULAR_NAMES = {};
   function offerMissingModule() {
+    if (typeof POPULAR !== "undefined") { POPULAR.forEach(function (group) { group[1].forEach(function (item) { POPULAR_NAMES[item[0]] = true; }); }); }
     var match = /ModuleNotFoundError: No module named '([A-Za-z0-9_]+)/.exec($("out-body").textContent);
     if (!match) { return; }
     var name = MODULE_PACKAGES[match[1]] || match[1];
     var note = el("div", "note"), button = el("button", "small primary", "Install " + name);
-    note.appendChild(document.createTextNode("The module \u201C" + match[1] + "\u201D is not installed. "));
+    note.appendChild(document.createTextNode(MODULE_PACKAGES[match[1]] || POPULAR_NAMES[match[1]]
+      ? "The module \u201C" + match[1] + "\u201D is not installed. "
+      : "The module \u201C" + match[1] + "\u201D was not found. If it is your own file, check its name and folder. If it is a package from pypi.org: "));
     button.addEventListener("click", function () { pip("install", name); });
     note.appendChild(button);
     $("out-body").appendChild(note);
@@ -682,12 +726,18 @@
       });
       table.appendChild(tr);
     });
+    // Long values are cut short to keep the table readable: a tap shows one in full.
+    table.addEventListener("click", function (event) {
+      var cell = event.target.closest ? event.target.closest("td") : null;
+      if (cell) { cell.classList.toggle("open"); }
+    });
     scroll.appendChild(table);
     return scroll;
   }
 
   // Look inside a SQLite database file: its tables, then the rows of one.
   function showDb(path, table) {
+    if (running || starting) { toast("Stop the running program first."); return; }
     get("/api/db?path=" + q(path) + (table ? "&table=" + q(table) : "")).then(function (data) {
       clearOutput();
       var body = $("out-body");
@@ -722,7 +772,9 @@
     var body = $("out-body"), failed = false;
     result.results.forEach(function (item) {
       var block = el("div", "sql-block");
-      block.appendChild(el("div", "sql-text", item.sql.replace(/\s+/g, " ")));
+      var shown = el("div", "sql-text", item.sql.replace(/\s+/g, " "));
+      shown.addEventListener("click", function () { shown.classList.toggle("open"); });
+      if (item.sql) { block.appendChild(shown); }
       if (item.error) {
         failed = true;
         block.appendChild(el("div", "sql-error", "Error: " + item.error));
@@ -752,10 +804,11 @@
     // Queued behind any save of this file that is still on its way.
     tab.chain = (tab.chain || Promise.resolve()).then(function () {
       text = tab.doc.getValue();
-      return post("/api/run", { path: tab.path, text: text, crlf: tab.crlf, args: runArgs[tab.path] || "" });
+      return post("/api/run", { path: tab.path, text: text, crlf: tab.crlf, stamp: tab.stamp, args: runArgs[tab.path] || "" });
     }).then(function (answer) {
       starting = false;
       tab.saved = text;
+      tab.stamp = answer.stamp || "";
       tab.failed = false;
       markDirty(tab);
       if (answer.open) {
@@ -770,6 +823,7 @@
       }
     }).catch(function (error) {
       starting = false;
+      if (error.status === 409) { conflict(tab); return; }
       fail(error);
       saveNow(tab);   // the run did not happen, the edit must still reach the disk
     });
@@ -780,7 +834,7 @@
     if (running || starting) { toast("Stop the running program first."); return; }
     var path = active.path;
     ask("Arguments for " + baseName(path) + "\n(empty for none)", runArgs[path] || "").then(function (value) {
-      if (value === null || !active || active.path !== path) { return; }
+      if (value == null || !active || active.path !== path) { return; }
       if (value.trim()) { runArgs[path] = value.trim(); } else { delete runArgs[path]; }
       remember();
       run();
@@ -863,7 +917,14 @@
     ask(isDir ? "New folder name" : "New file name (for example main.py)", isDir ? "" : "main.py").then(function (name) {
       if (!name) { return; }
       var path = join(dir, name.replace(/^\/+/, ""));
-      post("/api/new", { path: path, dir: isDir }).then(function (made) {
+      // The folder on screen may have been deleted elsewhere: do not quietly bring it back.
+      get("/api/tree?path=" + q(dir)).catch(function () {
+        dir = "";
+        loadDir("");
+        throw new Error("That folder no longer exists. Showing the top folder: try again there.");
+      }).then(function () {
+        return post("/api/new", { path: path, dir: isDir });
+      }).then(function (made) {
         if (isDir) { return loadDir(dir); }
         closeDrawer();
         var starter = TEMPLATES[extOf(made.path)];
@@ -934,6 +995,25 @@
         });
       }, "danger-text"]
     ];
+    items.splice(1, 0, ["Move…", function () {
+      ask("Move to which folder?\n(empty for the top folder)", parentOf(path)).then(function (folder) {
+        if (folder == null) { return; }
+        folder = folder.replace(/^\/+|\/+$/g, "");
+        if (folder === parentOf(path)) { return; }
+        var wait = tabs.filter(function (t) { return t.path === path || t.path.lastIndexOf(path + "/", 0) === 0; }).map(function (t) { return saveNow(t); });
+        Promise.all(wait).then(function (saved) {
+          if (saved.indexOf(false) >= 0) { throw new Error("Could not save the file, so it was not moved."); }
+          return post("/api/rename", { from: path, to: join(folder, entry.name) });
+        }).then(function (done) { retarget(path, done.path); toast("Moved to " + (folder || "the top folder")); return loadDir(dir); }).catch(fail);
+      });
+    }]);
+    if (!entry.dir) {
+      items.splice(1, 0, ["Duplicate", function () {
+        var open = tabs.filter(function (t) { return t.path === path; })[0];
+        saveNow(open).then(function () { return post("/api/copy", { path: path }); })
+          .then(function (done) { return loadDir(dir).then(function () { return openFile(done.path); }); }).catch(fail);
+      }]);
+    }
     if (entry.dir) {
       items.unshift(["Download as zip", function () { location.href = "/zip/" + path.split("/").map(q).join("/"); }]);
     }
@@ -1129,9 +1209,91 @@
       cm.setSelection(CodeMirror.Pos(range.first + direction, 0), lineEnd(range.last + direction));
     });
   }
+  // Ready-made pieces of code: less typing on a phone keyboard.
+  var SNIPPETS = {
+    py: [
+      ["for loop", "for i in range(10):\n    print(i)\n"],
+      ["for each item", "for item in items:\n    print(item)\n"],
+      ["while loop", "while condition:\n    pass\n"],
+      ["if / elif / else", "if x > 0:\n    pass\nelif x == 0:\n    pass\nelse:\n    pass\n"],
+      ["function", "def name(a, b):\n    return a + b\n"],
+      ["class", "class Name:\n    def __init__(self, value):\n        self.value = value\n\n    def show(self):\n        print(self.value)\n"],
+      ["try / except", "try:\n    pass\nexcept Exception as error:\n    print(\"Error:\", error)\n"],
+      ["ask for a number", "number = int(input(\"Enter a number: \"))\n"],
+      ["read a file", "with open(\"file.txt\", encoding=\"utf-8\") as f:\n    text = f.read()\n"],
+      ["write a file", "with open(\"file.txt\", \"w\", encoding=\"utf-8\") as f:\n    f.write(\"hello\\n\")\n"],
+      ["list comprehension", "squares = [n * n for n in range(10)]\n"],
+      ["main block", "def main():\n    pass\n\n\nif __name__ == \"__main__\":\n    main()\n"]
+    ],
+    js: [
+      ["function", "function name(a, b) {\n  return a + b;\n}\n"],
+      ["arrow function", "const name = (a, b) => a + b;\n"],
+      ["for loop", "for (let i = 0; i < 10; i++) {\n  console.log(i);\n}\n"],
+      ["for each item", "for (const item of items) {\n  console.log(item);\n}\n"],
+      ["if / else", "if (x > 0) {\n\n} else {\n\n}\n"],
+      ["class", "class Name {\n  constructor(value) {\n    this.value = value;\n  }\n\n  show() {\n    console.log(this.value);\n  }\n}\n"],
+      ["try / catch", "try {\n\n} catch (error) {\n  console.error(error);\n}\n"],
+      ["fetch JSON", "const response = await fetch(url);\nconst data = await response.json();\n"]
+    ],
+    sql: [
+      ["SELECT", "SELECT column1, column2\nFROM table_name\nWHERE condition\nORDER BY column1;\n"],
+      ["INSERT", "INSERT INTO table_name (column1, column2)\nVALUES ('value1', 'value2');\n"],
+      ["UPDATE", "UPDATE table_name\nSET column1 = 'value'\nWHERE id = 1;\n"],
+      ["DELETE", "DELETE FROM table_name\nWHERE id = 1;\n"],
+      ["CREATE TABLE", "CREATE TABLE table_name (\n    id INTEGER PRIMARY KEY,\n    name TEXT NOT NULL,\n    created TEXT DEFAULT CURRENT_TIMESTAMP\n);\n"],
+      ["JOIN", "SELECT a.name, b.total\nFROM table_a AS a\nJOIN table_b AS b ON b.a_id = a.id;\n"],
+      ["GROUP BY", "SELECT column1, COUNT(*) AS how_many\nFROM table_name\nGROUP BY column1\nHAVING COUNT(*) > 1;\n"]
+    ],
+    html: [
+      ["page", "<!doctype html>\n<html lang=\"en\">\n<head>\n  <meta charset=\"utf-8\">\n  <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n  <title>Page</title>\n</head>\n<body>\n\n</body>\n</html>\n"],
+      ["link", "<a href=\"https://example.com\">text</a>\n"],
+      ["image", "<img src=\"picture.png\" alt=\"description\">\n"],
+      ["list", "<ul>\n  <li>one</li>\n  <li>two</li>\n</ul>\n"],
+      ["table", "<table>\n  <tr><th>Name</th><th>Value</th></tr>\n  <tr><td>a</td><td>1</td></tr>\n</table>\n"],
+      ["button with script", "<button id=\"go\">Tap me</button>\n<script>\n  document.getElementById(\"go\").addEventListener(\"click\", function () {\n    alert(\"Hello\");\n  });\n</script>\n"],
+      ["form", "<form>\n  <label>Name <input name=\"name\"></label>\n  <button>Send</button>\n</form>\n"]
+    ],
+    c: [
+      ["main", "#include <stdio.h>\n\nint main(void) {\n    printf(\"Hello\\n\");\n    return 0;\n}\n"],
+      ["for loop", "for (int i = 0; i < 10; i++) {\n    printf(\"%d\\n\", i);\n}\n"],
+      ["if / else", "if (x > 0) {\n\n} else {\n\n}\n"],
+      ["read a number", "int number;\nscanf(\"%d\", &number);\n"],
+      ["function", "int add(int a, int b) {\n    return a + b;\n}\n"],
+      ["struct", "struct Point {\n    int x;\n    int y;\n};\n"]
+    ]
+  };
+  var SNIPPET_KIND = { py: "py", js: "js", mjs: "js", cjs: "js", sql: "sql", html: "html", htm: "html", c: "c", cpp: "c", cc: "c", cxx: "c", h: "c" };
+  function snippetMenu(anchor) {
+    var list = active && SNIPPETS[SNIPPET_KIND[extOf(active.path)]];
+    if (!list) { toast("No snippets for this kind of file."); return; }
+    showMenu(list.map(function (snippet) {
+      return [snippet[0], function () {
+        // Lines after the first get the indentation of the line the cursor is on.
+        var indent = /^\s*/.exec(cm.getLine(cm.getCursor().line).slice(0, cm.getCursor().ch))[0];
+        var text = snippet[1].replace(/\n$/, "").split("\n").join("\n" + indent);
+        cm.replaceSelection(text + (cm.getCursor().ch === indent.length && !cm.somethingSelected() ? "\n" + indent : ""));
+        cm.focus();
+      }];
+    }), anchor);
+  }
+  function shareFile() {
+    if (!active) { return; }
+    var text = cm.somethingSelected() ? cm.getSelection() : cm.getValue(), name = baseName(active.path);
+    if (navigator.share) {
+      navigator.share({ title: name, text: text }).catch(function (error) {
+        if (error && error.name !== "AbortError") { copyText(text); }
+      });
+    } else {
+      copyText(text);
+    }
+  }
+
   function editMenu(anchor) {
     if (!active) { return; }
     showMenu([
+      ["Insert snippet…", function () { setTimeout(function () { snippetMenu(anchor); }, 0); }],
+      ["Share…", shareFile],
+      null,
       ["Select all", function () { cm.execCommand("selectAll"); }],
       ["Select line", function () { var r = lineRange(); cm.setSelection(CodeMirror.Pos(r.first, 0), lineEnd(r.last)); }],
       ["Copy", function () { copyText(selectedOrLine()); }],
@@ -1221,6 +1383,7 @@
   }
 
   function showHelp() {
+    if (running || starting) { toast("Stop the running program first."); return; }
     clearOutput();
     $("out-title").textContent = "Help";
     setStatus("");
@@ -1253,10 +1416,12 @@
   function startConsole(kind, command) {
     if (running || starting) { toast("Stop the current run first."); return; }
     runDir = workDir();
+    starting = true;
     post("/api/console", { kind: kind, command: command || "", dir: runDir }).then(function (answer) {
+      starting = false;
       follow(answer.id, kind === "python" ? "Python console" : command);
       if (kind === "python") { $("stdin").focus(); }
-    }).catch(fail);
+    }).catch(function (error) { starting = false; fail(error); });
   }
   function runCommand() {
     ask("Command to run in projects" + (workDir() ? "/" + workDir() : "") + "\n(for example: ls, git status, python -m pytest)", lastCommand).then(function (command) {
@@ -1356,7 +1521,9 @@
   }
   function pip(action, name) {
     if (running || starting) { toast("Wait for the current run to finish, or stop it."); return; }
+    starting = true;
     post("/api/pip", { action: action, name: name }).then(function (answer) {
+      starting = false;
       $("packages").hidden = true;
       follow(answer.id, (action === "install" ? "Installing " : "Removing ") + name, function (code) {
         installed = null;
@@ -1364,7 +1531,7 @@
         if (!$("packages").hidden) { loadInstalled(); }
         toast(code === 0 ? name + (action === "install" ? " installed" : " removed") : "That did not work. Read the output.", code !== 0);
       });
-    }).catch(fail);
+    }).catch(function (error) { starting = false; fail(error); });
   }
   $("packages-close").addEventListener("click", function () { $("packages").hidden = true; });
   $("seg-popular").addEventListener("click", function () { segment = "popular"; renderPackages(); });
