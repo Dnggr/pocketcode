@@ -28,14 +28,14 @@ PocketCode runs inside **Termux**, which you install once:
 
 ```bash
 pkg update -y && pkg install -y git
-git clone -b claude/trusting-thompson-jlv1if https://github.com/dnggr/pocketcode.git
+git clone https://github.com/dnggr/pocketcode.git
 bash pocketcode/installer/install-termux.sh
 pocketcode start
 ```
 
 4. Install the PocketCode app (below), or open `http://127.0.0.1:8081` in Chrome.
 
-The installer is still on the `claude/trusting-thompson-jlv1if` branch. Once it is merged, drop `-b claude/trusting-thompson-jlv1if` from the clone command.
+**Installed from the old `claude/trusting-thompson-jlv1if` branch?** Move to `main` once: `cd ~/pocketcode && git fetch origin && git checkout main && git pull && bash installer/install-termux.sh`. After that `pocketcode update` follows `main`.
 
 **Updating later:** `pocketcode update` downloads the newest PocketCode and installs it (it restarts the editor if it was running).
 
@@ -65,7 +65,7 @@ Notes:
 **Linux (Debian/Ubuntu):**
 
 ```bash
-git clone -b claude/trusting-thompson-jlv1if https://github.com/dnggr/pocketcode.git
+git clone https://github.com/dnggr/pocketcode.git
 bash pocketcode/installer/install-linux.sh
 source ~/.bashrc
 pocketcode start
