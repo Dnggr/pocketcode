@@ -30,6 +30,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 WEB = os.path.join(HERE, "web")
 IS_TERMUX = "TERMUX_VERSION" in os.environ or os.path.isdir("/data/data/com.termux/files/usr")
 MAX_FILE = 2 * 1024 * 1024  # largest file the editor opens or saves
+MAX_UPLOAD = 8 * 1024 * 1024  # largest file imported from the phone
 MAX_OUTPUT = 400_000  # characters of output kept per run
 MAX_ROWS = 500  # rows shown per SQL result
 SKIP_NAMES = {"__pycache__", "node_modules", ".git"}
@@ -301,6 +302,99 @@ def cell_text(value):
     return value if isinstance(value, (int, float)) else str(value)
 
 
+def quote_name(name):
+    return '"' + name.replace('"', '""') + '"'
+
+
+def browse_db(relative, table):
+    """Tables of a SQLite file, or the first rows of one table. Opens the file read-only."""
+    full = safe_path(relative)
+    if not os.path.isfile(full):
+        raise ApiError("No such file.", 404)
+    try:
+        connection = sqlite3.connect("file:" + full.replace("?", "%3f").replace("#", "%23") + "?mode=ro", uri=True, timeout=5)
+    except sqlite3.Error as error:
+        raise ApiError("Cannot open that database: %s" % error)
+    try:
+        names = [row[0] for row in connection.execute(
+            "select name from sqlite_master where type in ('table','view') and name not like 'sqlite_%' order by name")]
+        if not table:
+            tables = []
+            for name in names:
+                try:
+                    count = connection.execute("select count(*) from " + quote_name(name)).fetchone()[0]
+                except sqlite3.Error:
+                    count = None
+                tables.append({"name": name, "rows": count})
+            return {"path": rel(full), "tables": tables}
+        if table not in names:
+            raise ApiError("No such table.", 404)
+        cursor = connection.execute("select * from " + quote_name(table))
+        rows = cursor.fetchmany(MAX_ROWS + 1)
+        columns = [{"name": c[1], "type": c[2], "pk": bool(c[5])} for c in connection.execute("pragma table_info(" + quote_name(table) + ")")]
+        return {
+            "path": rel(full),
+            "table": table,
+            "columns": [column[0] for column in cursor.description],
+            "schema": columns,
+            "rows": [[cell_text(cell) for cell in row] for row in rows[:MAX_ROWS]],
+            "more": len(rows) > MAX_ROWS,
+        }
+    except sqlite3.DatabaseError as error:
+        raise ApiError("That is not a SQLite database: %s" % error)
+    finally:
+        connection.close()
+
+
+def check_syntax(relative, text):
+    """Quick syntax check while typing. Python and JSON only: both need nothing installed."""
+    ext = os.path.splitext(relative)[1].lower()
+    if ext == ".py":
+        try:
+            compile(text, os.path.basename(relative) or "file.py", "exec", dont_inherit=True)
+        except SyntaxError as error:
+            return {"errors": [{"line": error.lineno or 1, "column": error.offset or 1, "message": error.msg or "invalid syntax"}]}
+        except (ValueError, RecursionError, MemoryError) as error:
+            return {"errors": [{"line": 1, "column": 1, "message": str(error)}]}
+    elif ext == ".json" and text.strip():
+        try:
+            json.loads(text)
+        except ValueError as error:
+            return {"errors": [{"line": getattr(error, "lineno", 1), "column": getattr(error, "colno", 1), "message": getattr(error, "msg", str(error))}]}
+    return {"errors": []}
+
+
+def console(kind, command, relative):
+    """An interactive Python prompt, or one shell command, in a project folder."""
+    cwd = safe_path(relative)
+    if not os.path.isdir(cwd):
+        cwd = ROOT
+    if kind == "python":
+        return start_proc([sys.executable, "-u", "-i", "-q"], cwd, "Python console")
+    command = command.strip()
+    if not command:
+        raise ApiError("Type a command.")
+    return start_proc([which("bash", "sh") or "sh", "-c", command], cwd, command)
+
+
+def upload(relative, encoded):
+    import base64
+    import binascii
+
+    check_new_name(relative)
+    full = safe_path(relative)
+    if os.path.isdir(full):
+        raise ApiError("A folder with that name already exists.")
+    try:
+        data = base64.b64decode(encoded, validate=True)
+    except (binascii.Error, ValueError):
+        raise ApiError("Bad upload.")
+    os.makedirs(os.path.dirname(full), exist_ok=True)
+    with open(full, "wb") as handle:
+        handle.write(data)
+    return {"path": rel(full)}
+
+
 # ----------------------------------------------------------------------------- packages
 
 PACKAGE_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,80}(\[[A-Za-z0-9,._-]+\])?((==|>=|<=|~=)[A-Za-z0-9.*]+)?$")
@@ -519,9 +613,15 @@ class Handler(BaseHTTPRequestHandler):
     def send_json(self, data, status=200):
         self.send_bytes(status, json.dumps(data).encode("utf-8"), "application/json; charset=utf-8")
 
-    def send_file(self, full, sandbox=False):
+    def send_file(self, full, sandbox=False, download=False):
         if not os.path.isfile(full):
             self.send_bytes(404, b"Not found", "text/plain; charset=utf-8")
+            return
+        if download:
+            with open(full, "rb") as handle:
+                body = handle.read()
+            name = re.sub(r'[^A-Za-z0-9._ -]', "_", os.path.basename(full)) or "file"
+            self.send_bytes(200, body, "application/octet-stream", {"Content-Disposition": 'attachment; filename="%s"' % name})
             return
         kind = mimetypes.guess_type(full)[0] or "application/octet-stream"
         if kind.startswith("text/") or kind in ("application/javascript", "application/json"):
@@ -535,7 +635,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def body_json(self):
         length = int(self.headers.get("Content-Length") or 0)
-        if length > MAX_FILE * 2:
+        if length > MAX_UPLOAD * 2:
             raise ApiError("Request too large.", 413)
         raw = self.rfile.read(length) if length else b"{}"
         try:
@@ -571,6 +671,8 @@ class Handler(BaseHTTPRequestHandler):
                 if os.path.isdir(full):
                     full = os.path.join(full, "index.html")
                 self.send_file(full, sandbox=True)
+            elif path.startswith("/download/"):
+                self.send_file(safe_path(path[len("/download/"):]), download=True)
             elif path.startswith("/api/"):
                 if not self.same_origin() or self.headers.get("X-PocketCode") != "1":
                     raise ApiError("Forbidden.", 403)
@@ -617,6 +719,8 @@ class Handler(BaseHTTPRequestHandler):
             return proc.read(int(query.get("from", "0") or 0), min(float(query.get("wait", "15") or 15), 25))
         if path == "/api/packages":
             return {"packages": list_packages()}
+        if path == "/api/db":
+            return browse_db(query.get("path", ""), query.get("table", ""))
         raise ApiError("Not found.", 404)
 
     def api_post(self, path, data):
@@ -648,6 +752,12 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/kill":
             get_proc(data.get("id", "")).kill()
             return {}
+        if path == "/api/check":
+            return check_syntax(str(data.get("path", "")), str(data.get("text", "")))
+        if path == "/api/console":
+            return {"id": console(str(data.get("kind", "")), str(data.get("command", "")), str(data.get("dir", "")))}
+        if path == "/api/upload":
+            return upload(str(data.get("path", "")), str(data.get("data", "")))
         if path == "/api/complete":
             return complete(str(data.get("path", "")), str(data.get("text", "")), int(data.get("line", 1)), int(data.get("column", 0)))
         if path == "/api/pip":

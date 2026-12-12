@@ -91,7 +91,9 @@
         tabs: tabs.map(function (t) { return t.path; }),
         active: active ? active.path : null,
         dir: dir,
-        fontSize: fontSize
+        fontSize: fontSize,
+        wrap: cm.getOption("lineWrapping"),
+        command: lastCommand
       }));
     } catch (e) { /* storage full or blocked: not important */ }
   }
@@ -118,7 +120,7 @@
     autoCloseBrackets: true,
     matchBrackets: true,
     styleActiveLine: true,
-    lineWrapping: false,
+    lineWrapping: !!saved.wrap,
     viewportMargin: 30,
     autocapitalize: false,
     autocorrect: false,
@@ -179,8 +181,51 @@
     cm.setOption("tabSize", unit);
     renderTabs();
     remember();
+    showProblem(null);
+    scheduleCheck(tab);
     setTimeout(function () { cm.refresh(); }, 0);
   }
+
+  function jumpTo(path, line, column) {
+    return openFile(path).then(function (tab) {
+      if (!tab) { return; }
+      var at = CodeMirror.Pos(Math.max(0, Math.min(line - 1, cm.lineCount() - 1)), Math.max(0, (column || 1) - 1));
+      cm.setCursor(at);
+      cm.scrollIntoView(at, 120);
+      cm.focus();
+    });
+  }
+
+  // ------------------------------------------------------------------ syntax check while typing (Python, JSON)
+
+  var checkTimer = 0, problem = null, problemHandle = null;
+  function showProblem(found) {
+    if (problemHandle) { cm.removeLineClass(problemHandle, "background", "line-error"); problemHandle = null; }
+    problem = found;
+    $("problem").hidden = !found;
+    if (found) {
+      $("problem").textContent = "\u26A0 Line " + found.line + ": " + found.message;
+      if (found.line - 1 < cm.lineCount()) { problemHandle = cm.addLineClass(found.line - 1, "background", "line-error"); }
+    }
+    cm.refresh();
+  }
+  function scheduleCheck(tab) {
+    clearTimeout(checkTimer);
+    if (tab !== active) { return; }
+    if (!/^(py|json)$/.test(extOf(tab.path))) { if (problem) { showProblem(null); } return; }
+    checkTimer = setTimeout(function () {
+      var text = tab.doc.getValue();
+      post("/api/check", { path: tab.path, text: text }).then(function (answer) {
+        if (tab !== active || tab.doc.getValue() !== text) { return; }
+        var first = answer.errors[0] || null;
+        if (!first && !problem) { return; }
+        showProblem(first);
+      }).catch(function () { /* the check is a nicety; stay quiet */ });
+    }, 1100);
+  }
+  $("problem").addEventListener("click", function () {
+    if (problem && active) { jumpTo(active.path, problem.line, problem.column); }
+  });
 
   function openFile(path, quiet) {
     var existing = tabs.filter(function (t) { return t.path === path; })[0];
@@ -191,6 +236,7 @@
         markDirty(tab);
         clearTimeout(tab.timer);
         tab.timer = setTimeout(function () { saveNow(tab); }, 900);
+        scheduleCheck(tab);
       });
       tabs.push(tab);
       activate(tab);
@@ -295,6 +341,7 @@
   // ------------------------------------------------------------------ key row
 
   var KEYS = [
+    ["\u270E", "edit", "wide"],
     ["⇥", "tab", "wide"], ["←", "left", "wide"], ["→", "right", "wide"], ["↑", "up", "wide"], ["↓", "down", "wide"],
     ["(", "("], [")", ")"], ["[", "["], ["]", "]"], ["{", "{"], ["}", "}"], ["\"", "\""], ["'", "'"],
     [":", ":"], ["=", "="], [";", ";"], [",", ","], [".", "."], ["_", "_"], ["#", "#"], ["*", "*"], ["/", "/"],
@@ -308,8 +355,9 @@
     input.value = input.value.slice(0, start) + text + input.value.slice(end);
     input.setSelectionRange(start + text.length, start + text.length);
   }
-  function pressKey(action) {
+  function pressKey(action, button) {
     var focused = document.activeElement;
+    if (action === "edit") { if ($("menu").hidden) { editMenu(button); } else { closeMenu(); } return; }
     if (focused && focused.tagName === "INPUT") {
       if (action === "left" || action === "right") {
         var at = Math.max(0, focused.selectionStart + (action === "left" ? -1 : 1));
@@ -346,11 +394,11 @@
     row.addEventListener("touchend", function (event) {
       var button = event.target.closest ? event.target.closest(".key") : null;
       if (event.cancelable) { event.preventDefault(); }  // no focus change, no synthetic click
-      if (button && !moved) { pressKey(button.dataset.action); }
+      if (button && !moved) { pressKey(button.dataset.action, button); }
     });
     row.addEventListener("click", function (event) {   // mouse and keyboard users
       var button = event.target.closest ? event.target.closest(".key") : null;
-      if (button) { pressKey(button.dataset.action); }
+      if (button) { event.stopPropagation(); pressKey(button.dataset.action, button); }
     });
   })();
 
@@ -405,6 +453,7 @@
         if (part.text) { appendText(clean(part.text)); }
         if (part.done) {
           setRunning(null);
+          linkifyOutput();
           var ok = part.code === 0;
           setStatus(ok ? "finished in " + part.seconds + " s" : (part.code < 0 ? "stopped" : "exit code " + part.code) + " · " + part.seconds + " s", ok ? "ok" : "bad");
           if (whenDone) { whenDone(part.code); }
@@ -417,8 +466,93 @@
     })();
   }
 
+  // After a run: turn "File "x.py", line 3" (Python), "/path/x.js:3:5" (Node) and "x.c:3:5:" (compilers)
+  // into links that open the file at that line.
+  var runDir = "";
+  function linkTarget(name) {
+    var root = info.root + "/";
+    if (name.lastIndexOf("file://", 0) === 0) { name = name.slice(7); }
+    if (name.lastIndexOf(root, 0) === 0) { return name.slice(root.length); }
+    if (name.charAt(0) === "/" || name.charAt(0) === "<") { return null; }   // outside the projects folder
+    return join(runDir, name.replace(/^\.\//, ""));
+  }
+  function linkifyOutput() {
+    var pattern = /File "([^"\n]+)", line (\d+)|((?:file:\/\/)?\/[^\s():"']+\.\w+):(\d+)(?::\d+)?|(^|\n)([\w.\/-]+\.(?:py|js|mjs|c|cc|cpp|h|sh)):(\d+)\b/g;
+    Array.prototype.forEach.call($("out-body").querySelectorAll("pre:not(.echo)"), function (pre) {
+      var text = pre.textContent, last = 0, match, parts = document.createDocumentFragment(), any = false;
+      pattern.lastIndex = 0;
+      while ((match = pattern.exec(text))) {
+        var name = match[1] || match[3] || match[6], line = +(match[2] || match[4] || match[7]);
+        var target = linkTarget(name);
+        if (!target) { continue; }
+        var lead = match[5] ? match[5].length : 0;
+        parts.appendChild(document.createTextNode(text.slice(last, match.index + lead)));
+        var link = el("span", "link", text.slice(match.index + lead, pattern.lastIndex));
+        link.dataset.path = target;
+        link.dataset.line = line;
+        parts.appendChild(link);
+        last = pattern.lastIndex;
+        any = true;
+      }
+      if (!any) { return; }
+      parts.appendChild(document.createTextNode(text.slice(last)));
+      pre.textContent = "";
+      pre.appendChild(parts);
+    });
+    outPre = null;
+  }
+  $("out-body").addEventListener("click", function (event) {
+    var link = event.target.closest ? event.target.closest(".link") : null;
+    if (link) { jumpTo(link.dataset.path, +link.dataset.line); }
+  });
+
   function stop() {
     if (running) { post("/api/kill", { id: running.id }).catch(fail); }
+  }
+
+  function makeGrid(columns, rows) {
+    var scroll = el("div", "table-scroll"), table = el("table", "grid"), head = el("tr");
+    columns.forEach(function (name) { head.appendChild(el("th", "", name)); });
+    table.appendChild(head);
+    rows.forEach(function (row) {
+      var tr = el("tr");
+      row.forEach(function (cell) {
+        tr.appendChild(cell === null ? el("td", "null", "NULL") : el("td", typeof cell === "number" ? "num" : "", String(cell)));
+      });
+      table.appendChild(tr);
+    });
+    scroll.appendChild(table);
+    return scroll;
+  }
+
+  // Look inside a SQLite database file: its tables, then the rows of one.
+  function showDb(path, table) {
+    get("/api/db?path=" + q(path) + (table ? "&table=" + q(table) : "")).then(function (data) {
+      clearOutput();
+      var body = $("out-body");
+      $("out-title").textContent = baseName(path);
+      if (!table) {
+        setStatus(data.tables.length + (data.tables.length === 1 ? " table" : " tables"), "ok");
+        if (!data.tables.length) { body.appendChild(el("div", "note", "This database has no tables yet. Run a .sql file with CREATE TABLE.")); }
+        data.tables.forEach(function (item) {
+          var row = el("button", "db-table");
+          row.appendChild(el("span", "tname", item.name));
+          row.appendChild(el("span", "tcount", item.rows === null ? "" : item.rows + (item.rows === 1 ? " row" : " rows")));
+          row.addEventListener("click", function () { showDb(path, item.name); });
+          body.appendChild(row);
+        });
+      } else {
+        setStatus(data.table, "ok");
+        var back = el("button", "small", "\u2190 Tables");
+        back.addEventListener("click", function () { showDb(path); });
+        body.appendChild(back);
+        body.appendChild(el("div", "schema", data.schema.map(function (c) { return c.name + " " + (c.type || "") + (c.pk ? " PRIMARY KEY" : ""); }).join("\n")));
+        body.appendChild(makeGrid(data.columns, data.rows));
+        body.appendChild(el("div", "note", data.rows.length + (data.more ? "+ rows (first " + data.rows.length + " shown)" : data.rows.length === 1 ? " row" : " rows")));
+      }
+      showOutput(true);
+      body.scrollTop = 0;
+    }).catch(fail);
   }
 
   function renderSql(result) {
@@ -432,18 +566,7 @@
         failed = true;
         block.appendChild(el("div", "sql-error", "Error: " + item.error));
       } else if (item.columns) {
-        var scroll = el("div", "table-scroll"), table = el("table", "grid"), head = el("tr");
-        item.columns.forEach(function (name) { head.appendChild(el("th", "", name)); });
-        table.appendChild(head);
-        item.rows.forEach(function (row) {
-          var tr = el("tr");
-          row.forEach(function (cell) {
-            tr.appendChild(cell === null ? el("td", "null", "NULL") : el("td", typeof cell === "number" ? "num" : "", String(cell)));
-          });
-          table.appendChild(tr);
-        });
-        scroll.appendChild(table);
-        block.appendChild(scroll);
+        block.appendChild(makeGrid(item.columns, item.rows));
         block.appendChild(el("div", "note", item.rows.length + (item.more ? "+ rows (first " + item.rows.length + " shown)" : item.rows.length === 1 ? " row" : " rows")));
       } else {
         block.appendChild(el("div", "sql-ok", item.message));
@@ -461,6 +584,7 @@
     if (running) { stop(); return; }
     if (!active) { toast("Open a file first."); return; }
     var tab = active, text = tab.doc.getValue();
+    runDir = parentOf(tab.path);
     clearTimeout(tab.timer);
     post("/api/run", { path: tab.path, text: text }).then(function (answer) {
       tab.saved = text;
@@ -524,7 +648,9 @@
         var name = el("button", "name" + (entry.dir ? " dir" : ""), (entry.dir ? "▸ " : "") + entry.name);
         var more = el("button", "more", "⋯");
         name.addEventListener("click", function () {
-          if (entry.dir) { loadDir(full); } else { openFile(full).then(function (tab) { if (tab) { closeDrawer(); cm.focus(); } }); }
+          if (entry.dir) { loadDir(full); }
+          else if (/\.(db|sqlite|sqlite3)$/i.test(entry.name)) { closeDrawer(); showDb(full); }
+          else { openFile(full).then(function (tab) { if (tab) { closeDrawer(); cm.focus(); } }); }
         });
         more.addEventListener("click", function (event) { entryMenu(event, full, entry); });
         row.appendChild(name);
@@ -545,10 +671,27 @@
       post("/api/new", { path: path, dir: isDir }).then(function (made) {
         if (isDir) { return loadDir(dir); }
         closeDrawer();
-        return openFile(made.path).then(function () { cm.focus(); });
+        var starter = TEMPLATES[extOf(made.path)];
+        var filled = starter ? post("/api/file", { path: made.path, text: starter }) : Promise.resolve();
+        return filled.then(function () { return openFile(made.path); }).then(function () {
+          cm.setCursor(cm.lineCount(), 0);
+          cm.focus();
+        });
       }).catch(fail);
     });
   }
+
+  // Starter text for new files, so a new file runs right away.
+  var TEMPLATES = {
+    py: 'print("Hello from Python")\n',
+    js: 'console.log("Hello from JavaScript");\n',
+    sh: '#!/bin/sh\necho "Hello from the shell"\n',
+    sql: "CREATE TABLE IF NOT EXISTS people (\n    id INTEGER PRIMARY KEY,\n    name TEXT NOT NULL\n);\n\nINSERT INTO people (name) VALUES ('Ada'), ('Linus');\n\nSELECT * FROM people;\n",
+    html: '<!doctype html>\n<html lang="en">\n<head>\n  <meta charset="utf-8">\n  <meta name="viewport" content="width=device-width, initial-scale=1">\n  <title>My page</title>\n  <style>\n    body { font-family: sans-serif; margin: 2rem; }\n  </style>\n</head>\n<body>\n  <h1>Hello</h1>\n  <script>\n    console.log("page loaded");\n  </script>\n</body>\n</html>\n',
+    c: '#include <stdio.h>\n\nint main(void) {\n    printf("Hello from C\\n");\n    return 0;\n}\n',
+    cpp: '#include <iostream>\n\nint main() {\n    std::cout << "Hello from C++" << std::endl;\n    return 0;\n}\n',
+    json: "{\n  \n}\n"
+  };
 
   function retarget(oldPath, newPath) {
     tabs.forEach(function (tab) {
@@ -583,6 +726,9 @@
         });
       }, "danger-text"]
     ];
+    if (!entry.dir) {
+      items.unshift(["Download to phone", function () { location.href = "/download/" + path.split("/").map(q).join("/"); }]);
+    }
     if (!entry.dir && /\.(html?|svg|png|jpe?g|gif|pdf|txt|json|csv)$/i.test(entry.name)) {
       items.unshift(["Open in browser", function () {
         var address = location.origin + "/view/" + path.split("/").map(q).join("/");
@@ -598,6 +744,26 @@
   $("new-file").addEventListener("click", function () { newItem(false); });
   $("new-folder").addEventListener("click", function () { newItem(true); });
   $("empty-new").addEventListener("click", function () { newItem(false); });
+  $("import-file").addEventListener("click", function () { $("import-input").click(); });
+  $("import-input").addEventListener("change", function () {
+    var files = Array.prototype.slice.call(this.files || []), target = dir, chain = Promise.resolve(), done = 0;
+    this.value = "";
+    files.forEach(function (file) {
+      chain = chain.then(function () {
+        if (file.size > 8 * 1024 * 1024) { throw new Error(file.name + " is too large (over 8 MB)."); }
+        return new Promise(function (resolve, reject) {
+          var reader = new FileReader();
+          reader.onload = function () { resolve(String(reader.result).split(",")[1] || ""); };
+          reader.onerror = function () { reject(new Error("Could not read " + file.name)); };
+          reader.readAsDataURL(file);
+        }).then(function (data) { return post("/api/upload", { path: join(target, file.name), data: data }); }).then(function () { done++; });
+      });
+    });
+    chain.catch(fail).then(function () {
+      if (done) { toast(done + (done === 1 ? " file imported" : " files imported")); }
+      loadDir(dir);
+    });
+  });
 
   // ------------------------------------------------------------------ menus
 
@@ -610,12 +776,21 @@
       button.addEventListener("click", function () { closeMenu(); item[1](); });
       menu.appendChild(button);
     });
-    var box = anchor.getBoundingClientRect();
-    menu.style.top = Math.min(box.bottom + 4, window.innerHeight - 60 - items.length * 46) + "px";
-    menu.style.top = Math.max(8, parseFloat(menu.style.top)) + "px";
+    var box = anchor.getBoundingClientRect(), high = window.innerHeight, wide = window.innerWidth;
+    menu.style.top = menu.style.bottom = menu.style.left = menu.style.right = "auto";
+    if (box.top > high / 2) {   // anchor near the bottom (key row): open upwards
+      menu.style.bottom = Math.max(8, high - box.top + 4) + "px";
+      menu.style.maxHeight = Math.max(120, box.top - 16) + "px";
+    } else {
+      menu.style.top = Math.max(8, box.bottom + 4) + "px";
+      menu.style.maxHeight = Math.max(120, high - box.bottom - 16) + "px";
+    }
+    if (box.left < wide / 2) { menu.style.left = Math.max(8, Math.min(box.left, wide - 230)) + "px"; } else { menu.style.right = "8px"; }
     menu.hidden = false;
     setTimeout(function () { document.addEventListener("click", closeMenu, { once: true }); }, 0);
   }
+  // Tapping a menu item must not take focus from the editor (the keyboard would close).
+  $("menu").addEventListener("mousedown", function (event) { event.preventDefault(); });
   function closeMenu() { $("menu").hidden = true; }
 
   $("btn-menu").addEventListener("click", function (event) {
@@ -623,27 +798,176 @@
     var items = [
       ["New file", function () { newItem(false); }],
       ["Python packages", openPackages],
-      ["Find in file", findInFile],
+      ["Find and replace", openFind],
+      null,
+      ["Python console", function () { startConsole("python"); }],
+      ["Run a command", runCommand],
       null,
       ["Text bigger", function () { fontSize = Math.min(24, fontSize + 1); applyFontSize(); remember(); }],
       ["Text smaller", function () { fontSize = Math.max(10, fontSize - 1); applyFontSize(); remember(); }],
-      ["Wrap long lines: " + (cm.getOption("lineWrapping") ? "on" : "off"), function () { cm.setOption("lineWrapping", !cm.getOption("lineWrapping")); }]
+      ["Wrap long lines: " + (cm.getOption("lineWrapping") ? "on" : "off"), function () { cm.setOption("lineWrapping", !cm.getOption("lineWrapping")); remember(); }]
     ];
     if (info.fullIde) { items.push(null, ["Open the full IDE (heavy)", openFullIde]); }
     showMenu(items, event.currentTarget);
   });
 
-  function findInFile() {
+  // ---- find and replace bar
+  function matches(needle) {
+    var found = [], text = cm.getValue().toLowerCase(), at = -1;
+    needle = needle.toLowerCase();
+    if (!needle) { return found; }
+    while ((at = text.indexOf(needle, at + 1)) >= 0 && found.length < 5000) { found.push(at); }
+    return found;
+  }
+  function findStep(direction) {
+    var needle = $("find-text").value, found = matches(needle);
+    if (!found.length) { $("find-count").textContent = needle ? "0" : ""; return false; }
+    var from = cm.indexFromPos(cm.getCursor(direction > 0 ? "to" : "from")), index;
+    if (direction > 0) {
+      index = 0;
+      while (index < found.length && found[index] < from) { index++; }
+      if (index === found.length) { index = 0; }
+    } else {
+      index = found.length - 1;
+      while (index >= 0 && found[index] >= from) { index--; }
+      if (index < 0) { index = found.length - 1; }
+    }
+    cm.setSelection(cm.posFromIndex(found[index]), cm.posFromIndex(found[index] + needle.length));
+    cm.scrollIntoView(null, 80);
+    $("find-count").textContent = (index + 1) + "/" + found.length;
+    return true;
+  }
+  function openFind() {
     if (!active) { return; }
-    ask("Find in " + baseName(active.path), cm.getSelection().split("\n")[0]).then(function (needle) {
-      if (!needle) { return; }
-      var text = cm.getValue().toLowerCase(), from = cm.indexFromPos(cm.getCursor());
-      var at = text.indexOf(needle.toLowerCase(), from);
-      if (at < 0) { at = text.indexOf(needle.toLowerCase()); }
-      if (at < 0) { toast("Not found: " + needle); return; }
-      cm.setSelection(cm.posFromIndex(at), cm.posFromIndex(at + needle.length));
-      cm.scrollIntoView(null, 80);
-      cm.focus();
+    var selected = cm.getSelection();
+    $("find").hidden = false;
+    if (selected && selected.indexOf("\n") < 0) { $("find-text").value = selected; }
+    cm.refresh();
+    $("find-text").focus();
+    $("find-text").select();
+    $("find-count").textContent = $("find-text").value ? String(matches($("find-text").value).length) : "";
+  }
+  function closeFind() { $("find").hidden = true; cm.refresh(); cm.focus(); }
+  function replaceOne() {
+    var needle = $("find-text").value;
+    if (!needle) { return; }
+    if (cm.getSelection().toLowerCase() === needle.toLowerCase()) { cm.replaceSelection($("replace-text").value); }
+    findStep(1);
+  }
+  function replaceEvery() {
+    var needle = $("find-text").value, found = matches(needle), value = $("replace-text").value;
+    if (!found.length) { return; }
+    cm.operation(function () {
+      for (var i = found.length - 1; i >= 0; i--) {
+        cm.replaceRange(value, cm.posFromIndex(found[i]), cm.posFromIndex(found[i] + needle.length));
+      }
+    });
+    $("find-count").textContent = String(matches(needle).length);
+    toast(found.length + (found.length === 1 ? " replacement" : " replacements"));
+  }
+  $("find-next").addEventListener("click", function () { findStep(1); });
+  $("find-prev").addEventListener("click", function () { findStep(-1); });
+  $("find-close").addEventListener("click", closeFind);
+  $("replace-one").addEventListener("click", replaceOne);
+  $("replace-all").addEventListener("click", replaceEvery);
+  $("find-text").addEventListener("keydown", function (event) { if (event.key === "Enter") { event.preventDefault(); findStep(1); } });
+  $("find-text").addEventListener("input", function () {
+    $("find-count").textContent = this.value ? String(matches(this.value).length) : "";
+  });
+  // The buttons must not take focus from the text boxes (the keyboard would close).
+  $("find").addEventListener("mousedown", function (event) { if (event.target.tagName === "BUTTON") { event.preventDefault(); } });
+
+  // ---- edit actions (the pencil key): things that are fiddly with a finger
+  function lineRange() {
+    var from = cm.getCursor("from").line, to = cm.getCursor("to");
+    var last = to.ch === 0 && to.line > from ? to.line - 1 : to.line;
+    return { first: from, last: last };
+  }
+  function copyText(text) {
+    var sorry = function () { toast("Could not copy. Long-press the text instead.", true); };
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      return navigator.clipboard.writeText(text).then(function () { toast("Copied"); }, sorry);
+    }
+    sorry();
+    return Promise.resolve();
+  }
+  function selectedOrLine() {
+    if (cm.somethingSelected()) { return cm.getSelection(); }
+    return cm.getLine(cm.getCursor().line) + "\n";
+  }
+  function lineEnd(line) { return CodeMirror.Pos(line, cm.getLine(line).length); }
+  function moveLines(direction) {
+    var range = lineRange(), count = cm.lineCount();
+    if ((direction < 0 && range.first === 0) || (direction > 0 && range.last >= count - 1)) { return; }
+    cm.operation(function () {
+      if (direction < 0) {
+        var above = cm.getLine(range.first - 1);
+        cm.replaceRange("", CodeMirror.Pos(range.first - 1, 0), CodeMirror.Pos(range.first, 0));
+        cm.replaceRange("\n" + above, lineEnd(range.last - 1));
+      } else {
+        var below = cm.getLine(range.last + 1);
+        cm.replaceRange("", lineEnd(range.last), lineEnd(range.last + 1));
+        cm.replaceRange(below + "\n", CodeMirror.Pos(range.first, 0));
+      }
+      cm.setSelection(CodeMirror.Pos(range.first + direction, 0), lineEnd(range.last + direction));
+    });
+  }
+  function editMenu(anchor) {
+    if (!active) { return; }
+    showMenu([
+      ["Select all", function () { cm.execCommand("selectAll"); }],
+      ["Select line", function () { var r = lineRange(); cm.setSelection(CodeMirror.Pos(r.first, 0), lineEnd(r.last)); }],
+      ["Copy", function () { copyText(selectedOrLine()); }],
+      ["Cut", function () {
+        var text = selectedOrLine();
+        copyText(text).then(function () { if (cm.somethingSelected()) { cm.replaceSelection(""); } else { cm.execCommand("deleteLine"); } });
+      }],
+      ["Paste", function () {
+        var sorry = function () { toast("Long-press in the editor and choose Paste.", true); };
+        if (!navigator.clipboard || !navigator.clipboard.readText) { sorry(); return; }
+        navigator.clipboard.readText().then(function (text) { cm.replaceSelection(text); }, sorry);
+      }],
+      null,
+      ["Indent", function () { cm.execCommand("indentMore"); }],
+      ["Unindent", function () { cm.execCommand("indentLess"); }],
+      ["Duplicate line", function () {
+        var r = lineRange(), text = cm.getRange(CodeMirror.Pos(r.first, 0), lineEnd(r.last));
+        cm.replaceRange("\n" + text, lineEnd(r.last));
+      }],
+      ["Delete line", function () {
+        var r = lineRange();
+        cm.operation(function () { for (var i = r.first; i <= r.last; i++) { cm.setCursor(r.first, 0); cm.execCommand("deleteLine"); } });
+      }],
+      ["Move line up", function () { moveLines(-1); }],
+      ["Move line down", function () { moveLines(1); }],
+      null,
+      ["Go to line…", function () {
+        ask("Go to line (1 to " + cm.lineCount() + ")", String(cm.getCursor().line + 1)).then(function (value) {
+          var line = parseInt(value, 10);
+          if (line > 0 && active) { jumpTo(active.path, line); }
+        });
+      }],
+      ["Find and replace", openFind]
+    ], anchor);
+  }
+
+  // ---- Python console and one-off commands
+  var lastCommand = saved.command || "";
+  function workDir() { return active ? parentOf(active.path) : dir; }
+  function startConsole(kind, command) {
+    if (running) { toast("Stop the current run first."); return; }
+    runDir = workDir();
+    post("/api/console", { kind: kind, command: command || "", dir: runDir }).then(function (answer) {
+      follow(answer.id, kind === "python" ? "Python console" : command);
+      if (kind === "python") { $("stdin").focus(); }
+    }).catch(fail);
+  }
+  function runCommand() {
+    ask("Command to run in projects" + (workDir() ? "/" + workDir() : "") + "\n(for example: ls, git status, python -m pytest)", lastCommand).then(function (command) {
+      if (!command) { return; }
+      lastCommand = command;
+      remember();
+      startConsole("shell", command);
     });
   }
 

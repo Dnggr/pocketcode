@@ -170,3 +170,18 @@ table.grid td.num { text-align: right; color: #c3a6ff; }
 #toast { position: fixed; left: 50%; bottom: 64px; transform: translateX(-50%); z-index: 80; background: var(--raised); border: 1px solid var(--line);
   color: var(--text); padding: 10px 14px; border-radius: 10px; max-width: 86vw; font-size: 14px; box-shadow: 0 8px 24px #000a; }
 #toast.bad { border-color: var(--danger); }
+
+/* find bar, problem bar */
+#find { flex: none; background: var(--panel); border-bottom: 1px solid var(--line); padding: 6px; display: flex; flex-direction: column; gap: 6px; }
+.find-row { display: flex; align-items: center; gap: 6px; }
+.find-row input { flex: 1; padding: 7px 10px; font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 14px; }
+#find-count { color: var(--dim); font-size: 12px; min-width: 44px; text-align: center; flex: none; }
+#problem { flex: none; display: block; width: 100%; text-align: left; padding: 7px 12px; background: #3a1b1f; color: #ffb3b3; font-size: 13px;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; border-bottom: 1px solid #5a262c; }
+.line-error { background: #46202588; }
+.CodeMirror-linenumber.line-error-number, .line-error-gutter .CodeMirror-linenumber { color: var(--danger); font-weight: 700; }
+#out-body .link { color: #7cc7ff; text-decoration: underline; }
+.db-table { display: flex; align-items: center; width: 100%; padding: 11px 4px; border-bottom: 1px solid #1d2733; text-align: left; }
+.db-table .tname { flex: 1; font-family: ui-monospace, Menlo, Consolas, monospace; color: #7cc7ff; }
+.db-table .tcount { color: var(--dim); font-size: 13px; }
+.schema { color: var(--dim); font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 12px; margin: 6px 0 8px; white-space: pre-wrap; }

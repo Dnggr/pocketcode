@@ -19,6 +19,21 @@
     <button id="btn-menu" class="icon" aria-label="Menu">&#8942;</button>
   </header>
   <nav id="tabs"></nav>
+  <div id="find" hidden>
+    <div class="find-row">
+      <input id="find-text" type="text" placeholder="Find" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false">
+      <span id="find-count"></span>
+      <button id="find-prev" class="small" aria-label="Previous">&#9650;</button>
+      <button id="find-next" class="small" aria-label="Next">&#9660;</button>
+      <button id="find-close" class="small" aria-label="Close">&#10005;</button>
+    </div>
+    <div class="find-row">
+      <input id="replace-text" type="text" placeholder="Replace with" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false">
+      <button id="replace-one" class="small">Replace</button>
+      <button id="replace-all" class="small">All</button>
+    </div>
+  </div>
+  <button id="problem" hidden></button>
   <main id="editor-wrap">
     <div id="empty">
       <p class="big">No file open</p>
@@ -56,6 +71,8 @@
   <div class="row-buttons">
     <button id="new-file" class="small primary">+ File</button>
     <button id="new-folder" class="small">+ Folder</button>
+    <button id="import-file" class="small">Import</button>
+    <input id="import-input" type="file" multiple hidden>
   </div>
   <div id="file-list"></div>
 </aside>
