@@ -4,6 +4,8 @@
     <!-- Talk to the IDE on 127.0.0.1 and ask Termux to start it. -->
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="com.termux.permission.RUN_COMMAND" />
+    <!-- A short buzz when a long run ends (navigator.vibrate in the editor). -->
+    <uses-permission android:name="android.permission.VIBRATE" />
 
     <queries>
         <package android:name="com.termux" />

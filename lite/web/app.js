@@ -683,6 +683,10 @@
   // A long run should not stop because the screen went dark. Not every browser has this.
   var wakeLock = null;
   function keepAwake(on) {
+    // The Android app's WebView has no wake lock; the app keeps the screen on for us.
+    if (window.PocketCodeApp && window.PocketCodeApp.keepScreenOn) {
+      try { window.PocketCodeApp.keepScreenOn(!!on); } catch (error) { /* older app */ }
+    }
     try {
       if (on && !wakeLock && navigator.wakeLock) {
         navigator.wakeLock.request("screen").then(function (lock) {
@@ -1436,6 +1440,8 @@
       navigator.share({ title: name, text: text }).catch(function (error) {
         if (error && error.name !== "AbortError") { copyText(text); }
       });
+    } else if (window.PocketCodeApp && window.PocketCodeApp.share) {
+      window.PocketCodeApp.share(name, text);   // the Android app: the phone's own share sheet
     } else {
       copyText(text);
     }
@@ -1555,6 +1561,23 @@
     $("table-name").focus();
   }
   function closeTableForm() { $("table-dialog").hidden = true; cm.focus(); }
+
+  // Back (the phone's Back button in the Android app, or Esc on a keyboard) closes the topmost
+  // open thing. Returns false when nothing was open, so the app can go to the background.
+  function goBack() {
+    if (!$("menu").hidden) { closeMenu(); return true; }
+    if (!$("dialog").hidden) { closeDialog(null); return true; }
+    if (!$("table-dialog").hidden) { closeTableForm(); return true; }
+    if (!$("settings").hidden) { closeSettings(); return true; }
+    if (!$("drawer").hidden) { closeDrawer(); return true; }
+    if (!$("find").hidden) { closeFind(); return true; }
+    if (!$("output").hidden) { showOutput(false); return true; }
+    return false;
+  }
+  window.pocketcodeBack = goBack;
+  document.addEventListener("keydown", function (event) {
+    if (event.key === "Escape" && goBack()) { event.preventDefault(); }
+  });
   $("table-add").addEventListener("click", function () { addColumnRow().focus(); tableSql(); });
   $("table-cancel").addEventListener("click", closeTableForm);
   $("table-name").addEventListener("input", tableSql);

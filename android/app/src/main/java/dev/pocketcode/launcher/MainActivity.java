@@ -14,6 +14,7 @@ import android.os.Message;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.WindowManager;
 import android.webkit.JavascriptInterface;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
@@ -40,7 +41,7 @@ import java.util.concurrent.Executors;
  * PocketCode launcher.
  *
  * The editor itself (PocketCode Lite, Python, Node...) runs inside Termux. This app only:
- *   1. asks Termux to run "pocketcode lite" when the editor is not running yet,
+ *   1. asks Termux to run "pocketcode lite" (the same as "pocketcode start") when the editor is not running yet,
  *   2. shows it full screen in a WebView (and the full IDE, when opened from the editor's menu),
  *   3. sends every other address (web page previews, documentation links) to the phone's browser.
  */
@@ -147,14 +148,29 @@ public class MainActivity extends Activity {
     }
 
     /**
-     * Back never closes the editor by accident: from the full IDE it returns to PocketCode Lite,
-     * otherwise it only sends the app to the background.
+     * Back never closes the editor by accident: from the full IDE it returns to PocketCode Lite;
+     * in Lite it first closes whatever is open (menu, dialog, files, settings, find, output),
+     * and only then sends the app to the background.
      */
     @Override
     public void onBackPressed() {
         String current = web != null && ideShown ? web.getUrl() : null;
         if (current != null && Uri.parse(current).getPort() == FULL_IDE_PORT) {
             web.loadUrl(IDE_URL);
+            return;
+        }
+        if (current != null && Uri.parse(current).getPort() == IDE_PORT) {
+            web.evaluateJavascript(
+                    "(function(){try{if(typeof window.pocketcodeBack!=='function')return 2;"
+                            + "return window.pocketcodeBack()?1:0}catch(e){return 0}})()",
+                    value -> {
+                        if ("2".equals(value)) {
+                            // Not the editor page (an error page, for example): back to the editor.
+                            web.loadUrl(IDE_URL);
+                        } else if (!"1".equals(value)) {
+                            moveTaskToBack(true);
+                        }
+                    });
             return;
         }
         moveTaskToBack(true);
@@ -221,6 +237,7 @@ public class MainActivity extends Activity {
 
     private void showWorking() {
         ideShown = false;
+        getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         web.setVisibility(View.INVISIBLE);
         statusView.setVisibility(View.VISIBLE);
         spinner.setVisibility(View.VISIBLE);
@@ -398,6 +415,7 @@ public class MainActivity extends Activity {
             clipboardBridge = new ClipboardBridge((ClipboardManager) getSystemService(CLIPBOARD_SERVICE));
         }
         web.addJavascriptInterface(clipboardBridge, "PocketCodeClipboard");
+        web.addJavascriptInterface(new AppBridge(), "PocketCodeApp");
 
         web.setWebViewClient(new WebViewClient() {
             @Override
@@ -587,6 +605,48 @@ public class MainActivity extends Activity {
             } catch (RuntimeException e) {
                 // Nothing useful to do: the page's write simply has no effect.
             }
+        }
+    }
+
+    /**
+     * Things a WebView page cannot do by itself, exposed as window.PocketCodeApp:
+     * the phone's share sheet (no navigator.share in a WebView) and keeping the screen on
+     * while a program runs (no wake lock in a WebView).
+     */
+    private final class AppBridge {
+        /** A share bigger than this would crash Android's binder; nobody shares more by hand. */
+        private static final int MAX_SHARE_CHARS = 200_000;
+
+        @JavascriptInterface
+        public void share(String title, String text) {
+            String value = text == null ? "" : text;
+            if (value.length() > MAX_SHARE_CHARS) {
+                value = value.substring(0, MAX_SHARE_CHARS);
+            }
+            final Intent send = new Intent(Intent.ACTION_SEND);
+            send.setType("text/plain");
+            send.putExtra(Intent.EXTRA_TEXT, value);
+            if (title != null && !title.isEmpty()) {
+                send.putExtra(Intent.EXTRA_SUBJECT, title);
+            }
+            main.post(() -> {
+                try {
+                    startActivity(Intent.createChooser(send, title == null ? "Share" : title));
+                } catch (RuntimeException e) {
+                    // No app can receive text, or the text was still too big: nothing to do.
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public void keepScreenOn(boolean on) {
+            main.post(() -> {
+                if (on) {
+                    getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                } else {
+                    getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                }
+            });
         }
     }
 
