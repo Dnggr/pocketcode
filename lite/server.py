@@ -1087,7 +1087,16 @@ class Handler(BaseHTTPRequestHandler):
     )
 
     def cross_site(self):
-        return (self.headers.get("Sec-Fetch-Site") or "").lower() == "cross-site"
+        """A request another site made that could read or embed the answer: a script, image,
+        frame or fetch. Opening a page or a download in the browser is allowed even when marked
+        cross-site: Chrome and Brave mark everything opened from another app (the PocketCode app
+        hands previews and downloads to the browser) that way, and the other site cannot see
+        what such a page or download contains."""
+        if (self.headers.get("Sec-Fetch-Site") or "").lower() != "cross-site":
+            return False
+        mode = (self.headers.get("Sec-Fetch-Mode") or "").lower()
+        dest = (self.headers.get("Sec-Fetch-Dest") or "").lower()
+        return not (mode == "navigate" and dest in ("document", ""))
 
     def log_message(self, *arguments):  # quiet
         pass

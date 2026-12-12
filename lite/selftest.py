@@ -168,6 +168,14 @@ def web_tests():
     except Exception as error:
         page = str(error).encode()
     check("HTML: opens on the preview port", b"<h1>Hello</h1>" in page, address + " " + repr(page[:120]))
+    # What Chrome and Brave send for a page the PocketCode app hands to them.
+    request = urllib.request.Request(address, headers={"Sec-Fetch-Site": "cross-site", "Sec-Fetch-Mode": "navigate", "Sec-Fetch-Dest": "document"})
+    try:
+        with OPENER.open(request, timeout=10) as reply:
+            page = reply.read()
+    except Exception as error:
+        page = str(error).encode()
+    check("HTML: opens when the app hands it to the browser", b"<h1>Hello</h1>" in page, repr(page[:120]))
     answer = call("/api/format", {"path": FOLDER + "/a.json", "text": '{"a":1,"b":[1,2]}'})
     check("JSON: Format", '\n  "a": 1' in json.dumps(answer.get("text", answer)) or '"a": 1' in str(answer), str(answer)[:200])
 
