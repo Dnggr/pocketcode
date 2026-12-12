@@ -5,3 +5,5 @@ out/
 *.db
 dump.rdb
 practice_db.json
+__pycache__/
+*.pyc

@@ -4,7 +4,6 @@
 
   var $ = function (id) { return document.getElementById(id); };
   var STORE = "pocketcode-lite";
-  var FULL_IDE_URL = "http://127.0.0.1:8080/";
 
   // ------------------------------------------------------------------ server calls
 
@@ -107,7 +106,7 @@
 
   // ------------------------------------------------------------------ state
 
-  var info = { root: "", termux: false, fullIde: false };
+  var info = { root: "", termux: false };
   var tabs = [];          // { path, doc, saved (text on disk), timer }
   var active = null;      // tab
   var dir = "";           // folder shown in the drawer
@@ -1223,7 +1222,6 @@
       ["zip", "Back up all files", "Save all projects to the phone as a .zip", function () { location.href = "/zip/"; }],
       ["?", "Help", "What every button does", showHelp]
     ];
-    if (info.fullIde) { list.push(["IDE", "Open the full IDE", "VS Code in the browser. Needs about 1 GB of memory", openFullIde]); }
     return list;
   }
   function openSettings() {
@@ -1713,16 +1711,6 @@
       lastCommand = command;
       remember();
       startConsole("shell", command);
-    });
-  }
-
-  function openFullIde() {
-    if (running || starting) { toast("Stop the running program first."); return; }
-    confirmBox("Open the full IDE?\nIt needs about 1 GB of memory and takes a while to start. Use the Back button to return here.", "Open").then(function (yes) {
-      if (!yes) { return; }
-      post("/api/full-ide").then(function (answer) {
-        follow(answer.id, "Full IDE", function (code) { if (code === 0) { location.href = FULL_IDE_URL; } });
-      }).catch(fail);
     });
   }
 

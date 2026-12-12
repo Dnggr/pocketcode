@@ -1,7 +1,7 @@
 # PocketCode installer for Windows 10/11.
 #
-# code-server has no native Windows build, so PocketCode runs inside WSL2 (Ubuntu) and you open it
-# in your normal Windows browser. This script:
+# PocketCode runs programs through a Linux terminal (pty), which Windows lacks, so it runs
+# inside WSL2 (Ubuntu) and you open it in your normal Windows browser. This script:
 #   1. installs WSL2 + Ubuntu if they are missing (Windows then needs a restart: run this script again),
 #   2. downloads PocketCode inside Ubuntu and runs installer/install-linux.sh there.
 #
@@ -189,8 +189,8 @@ function Invoke-Main {
     Write-Host 'To use PocketCode:'
     Write-Host "  1. Open Ubuntu (Start menu), or run:  wsl -d $distro"
     Write-Host '  2. In Ubuntu, run:  pocketcode start'
-    Write-Host '  3. In your Windows browser, open:  http://127.0.0.1:8080'
-    Write-Host '  Keep the Ubuntu window open while you work: closing it lets Windows stop the IDE.'
+    Write-Host '  3. In your Windows browser, open:  http://127.0.0.1:8081'
+    Write-Host '  Keep the Ubuntu window open while you work: closing it lets Windows stop PocketCode.'
 }
 
 # Run unless the file is being dot-sourced (which is how it is tested).

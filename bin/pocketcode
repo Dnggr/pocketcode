@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
-# pocketcode: lite | start | stop | status | update | doctor | add | remove
+# pocketcode: start | stop | restart | status | update | doctor | remove-ide
+#
+# PocketCode is one small editor, PocketCode Lite (lite/server.py), at http://127.0.0.1:8081.
 set -euo pipefail
 
 export PATH="$HOME/.local/bin:$PATH"
@@ -15,62 +17,21 @@ else
   SHARE="$HOME/.local/share/pocketcode"
 fi
 RUN_DIR="$HOME/.local/state/pocketcode"
-PID_FILE="$RUN_DIR/code-server.pid"
-LOG_FILE="$RUN_DIR/code-server.log"
-# PocketCode Lite: the small phone-first editor (lite/server.py).
 LITE_DIR="$SHARE/lite"
 LITE_PID_FILE="$RUN_DIR/lite.pid"
 LITE_LOG_FILE="$RUN_DIR/lite.log"
 LITE_PORT="${POCKETCODE_LITE_PORT:-8081}"
-CS_CONFIG="$HOME/.config/code-server/config.yaml"
-CS_USER_DIR="$HOME/.local/share/code-server/User"
-EXT_LIST="$SHARE/extensions.txt"
-SHIM="$SHARE/android-as-linux.js"
-KEYS_ID="pocketcode.pocketcode-keys"
+PROJECTS="${POCKETCODE_PROJECTS:-$HOME/projects}"
+# Written by the installer: the folder of the PocketCode source it was run from.
+REPO_FILE="$SHARE/repo-path"
+# Left behind by older PocketCode versions that also had the full IDE (code-server).
+OLD_IDE_PID_FILE="$RUN_DIR/code-server.pid"
 
-# On Android the code-server package runs on its own bundled Node.js, which can be built against
-# a newer C++ runtime than Termux ships ("CANNOT LINK EXECUTABLE"). When that happens, run
-# code-server on Termux's own node instead.
-CS_ENTRY="${PREFIX:-/data/data/com.termux/files/usr}/lib/code-server/out/node/entry.js"
-CS_MODE=""
-cs_raw() {
-  if [ -z "$CS_MODE" ]; then
-    CS_MODE=launcher
-    if [ "$IS_TERMUX" -eq 1 ] && ! code-server --version >/dev/null 2>&1 &&
-      node "$CS_ENTRY" --version >/dev/null 2>&1; then
-      CS_MODE=node
-    fi
-  fi
-  if [ "$CS_MODE" = node ]; then
-    node "$CS_ENTRY" "$@"
-  else
-    code-server "$@"
-  fi
-}
-
-# code-server, with the platform shim on Android so extensions install and load.
-cs() {
-  if [ "$IS_TERMUX" -eq 1 ] && [ -f "$SHIM" ]; then
-    NODE_OPTIONS="--require $SHIM${NODE_OPTIONS:+ $NODE_OPTIONS}" cs_raw "$@"
-  else
-    cs_raw "$@"
-  fi
-}
-
-bind_addr() {
-  local addr=""
-  if [ -f "$CS_CONFIG" ]; then
-    addr=$(sed -n 's/^bind-addr:[[:space:]]*//p' "$CS_CONFIG" | head -n 1)
-  fi
-  echo "${addr:-127.0.0.1:8080}"
-}
-
-url() { echo "http://$(bind_addr)"; }
+python_bin() { command -v python3 2>/dev/null || command -v python 2>/dev/null || true; }
+lite_url() { echo "http://127.0.0.1:$LITE_PORT"; }
 
 # True only when the saved process ID is alive AND still belongs to PocketCode. The PID file
 # survives a reboot, after which the same number can belong to any other program.
-is_running() { pid_alive "$PID_FILE"; }
-lite_running() { pid_alive "$LITE_PID_FILE"; }
 pid_alive() { # pid_alive <pid-file>
   [ -f "$1" ] || return 1
   local pid cmdline
@@ -81,17 +42,15 @@ pid_alive() { # pid_alive <pid-file>
   if [ -r "/proc/$pid/cmdline" ]; then
     cmdline=$(tr '\0' ' ' <"/proc/$pid/cmdline" 2>/dev/null || true)
     case "$cmdline" in
-      *code-server* | *lite/server.py*) return 0 ;;
+      *lite/server.py* | *code-server*) return 0 ;;
       *) return 1 ;;
     esac
   fi
   return 0
 }
+lite_running() { pid_alive "$LITE_PID_FILE"; }
 
 # --noproxy: a proxy set in the environment must not be asked for an address on this device.
-is_healthy() { curl -fsS --noproxy '*' -m 2 -o /dev/null "$(url)/healthz" 2>/dev/null; }
-lite_url() { echo "http://127.0.0.1:$LITE_PORT"; }
-python_bin() { command -v python3 2>/dev/null || command -v python 2>/dev/null || true; }
 lite_healthy() {
   local py
   if command -v curl >/dev/null 2>&1; then
@@ -109,6 +68,18 @@ except Exception:
     sys.exit(1)
 PY
 }
+# Something that is not PocketCode answers on the port.
+port_taken() {
+  local py
+  py=$(python_bin)
+  [ -n "$py" ] || return 1
+  "$py" - "$LITE_PORT" <<'PY' 2>/dev/null
+import socket, sys
+s = socket.socket()
+s.settimeout(1)
+sys.exit(0 if s.connect_ex(("127.0.0.1", int(sys.argv[1]))) == 0 else 1)
+PY
+}
 # A live server whose PID file is gone (deleted, or a start that gave up too early): the
 # server reports its own process ID, so stop and status work again.
 lite_adopt() {
@@ -123,45 +94,12 @@ lite_adopt() {
 }
 # A busy phone can miss one check: ask a few times before deciding a live server is gone.
 lite_answers() {
-  local i
-  for i in 1 2 3; do
+  for _ in 1 2 3; do
     if lite_healthy; then return 0; fi
     lite_running || return 1
     sleep 1
   done
   return 1
-}
-
-need_code_server() {
-  if ! command -v code-server >/dev/null 2>&1; then
-    echo "[FAIL] code-server is not installed. Run the PocketCode installer first."
-    exit 1
-  fi
-}
-
-# ids_in <file>: extension IDs in a list file, without comments and blank lines.
-ids_in() {
-  [ -f "$1" ] || return 0
-  grep -v '^[[:space:]]*\(#\|$\)' "$1" | tr -d '\r' | sed 's/[[:space:]]*$//'
-}
-
-ext_ids() { ids_in "$EXT_LIST"; }
-
-# Optional extension groups: installed only on request, to keep low-end phones light.
-GROUPS_AVAILABLE="db ai"
-group_file() { echo "$SHARE/extensions-$1.txt"; }
-group_desc() {
-  case "$1" in
-    db) echo "database tools (SQLTools, Database Client, MongoDB), about 315 MB of RAM" ;;
-    ai) echo "AI tab autocomplete (Continue), about 230 MB of RAM" ;;
-  esac
-}
-installed_lower() { cs --list-extensions 2>/dev/null | tr '[:upper:]' '[:lower:]' || true; }
-# A group counts as installed when its last (main) extension is installed.
-group_installed() { # group_installed <group> <installed-list>
-  local last
-  last=$(ids_in "$(group_file "$1")" | tail -n 1 | tr '[:upper:]' '[:lower:]')
-  [ -n "$last" ] && grep -qxF "$last" <<<"$2"
 }
 
 # Print a process ID followed by all of its descendants.
@@ -172,56 +110,12 @@ tree_pids() {
     tree_pids "$child"
   done
 }
-
-cmd_start() {
-  need_code_server
-  if is_running; then
-    if is_healthy; then
-      echo "[ OK ] PocketCode is already running: $(url)"
-      return 0
-    fi
-    # Started a moment ago (for example by the launcher app) and still loading: wait for it below.
-  else
-    rm -f "$PID_FILE"
-    if is_healthy; then
-      echo "[FAIL] Something else is already answering at $(url) (not started by 'pocketcode ide')."
-      echo "       fix: stop that process (for example: pkill -f code-server), then run 'pocketcode ide'"
-      return 1
-    fi
-    mkdir -p "$RUN_DIR"
-    if [ "$IS_TERMUX" -eq 1 ] && command -v termux-wake-lock >/dev/null 2>&1; then
-      termux-wake-lock || true
-    fi
-    cs >"$LOG_FILE" 2>&1 &
-    echo $! >"$PID_FILE"
-  fi
-  local i
-  for i in $(seq 1 60); do
-    if is_healthy; then
-      echo "[ OK ] PocketCode started. Open: $(url)"
-      return 0
-    fi
-    if ! is_running; then
-      break
-    fi
-    sleep 1
-  done
-  if is_running; then
-    echo "[FAIL] code-server started but is not answering at $(url). Log: $LOG_FILE"
-  else
-    rm -f "$PID_FILE"
-    echo "[FAIL] code-server exited. Last log lines ($LOG_FILE):"
-    tail -n 15 "$LOG_FILE" 2>/dev/null || true
-  fi
-  return 1
-}
-
 # stop_tree <pid-file>: stop the saved process and everything it started.
 stop_tree() {
-  local pids p i alive
+  local pids p alive
   pids=$(tree_pids "$(cat "$1")")
   for p in $pids; do kill "$p" 2>/dev/null || true; done
-  for i in $(seq 1 10); do
+  for _ in $(seq 1 10); do
     alive=0
     for p in $pids; do
       if kill -0 "$p" 2>/dev/null; then alive=1; fi
@@ -233,19 +127,74 @@ stop_tree() {
   rm -f "$1"
 }
 
+cmd_start() {
+  local py
+  if lite_answers; then
+    lite_adopt || true
+    echo "[ OK ] PocketCode is already running. Open: $(lite_url)"
+    return 0
+  fi
+  py=$(python_bin)
+  if [ -z "$py" ]; then
+    echo "[FAIL] Python is not installed. Run the PocketCode installer first."
+    return 1
+  fi
+  if [ ! -f "$LITE_DIR/server.py" ]; then
+    echo "[FAIL] PocketCode is not installed ($LITE_DIR/server.py is missing)."
+    echo "       fix: run the PocketCode installer again"
+    return 1
+  fi
+  if lite_running; then stop_tree "$LITE_PID_FILE"; fi
+  if port_taken; then
+    echo "[FAIL] Another program already uses port $LITE_PORT, so PocketCode cannot start."
+    echo "       fix: close that program, or start PocketCode on another port:"
+    echo "            POCKETCODE_LITE_PORT=8085 pocketcode start"
+    return 1
+  fi
+  mkdir -p "$RUN_DIR"
+  if [ "$IS_TERMUX" -eq 1 ] && command -v termux-wake-lock >/dev/null 2>&1; then
+    termux-wake-lock || true
+  fi
+  # --daemon: the server detaches itself, so it keeps running after this command (or the
+  # launcher app's request that ran it) has finished. It writes its own PID file.
+  rm -f "$LITE_PID_FILE"
+  if ! "$py" "$LITE_DIR/server.py" --port "$LITE_PORT" --daemon --pidfile "$LITE_PID_FILE" --log "$LITE_LOG_FILE" >"$LITE_LOG_FILE" 2>&1; then
+    echo "[FAIL] PocketCode did not start:"
+    tail -n 5 "$LITE_LOG_FILE" 2>/dev/null || true
+    return 1
+  fi
+  for _ in $(seq 1 20); do
+    if lite_healthy; then
+      echo "[ OK ] PocketCode started. Open: $(lite_url)"
+      echo "       Your files are in: $PROJECTS"
+      return 0
+    fi
+    sleep 1
+  done
+  if lite_running; then
+    echo "[FAIL] PocketCode was started but is not answering yet. Wait a moment, then run: pocketcode status"
+    echo "       To give up: pocketcode stop"
+    return 1
+  fi
+  rm -f "$LITE_PID_FILE"
+  echo "[FAIL] PocketCode did not start. Last log lines ($LITE_LOG_FILE):"
+  tail -n 15 "$LITE_LOG_FILE" 2>/dev/null || true
+  return 1
+}
+
 cmd_stop() {
   local stopped=0
   lite_adopt || true
-  # The code-server launcher can be a wrapper script, so stop the whole process tree.
-  if is_running; then
-    stop_tree "$PID_FILE"
-    stopped=1
-  fi
   if lite_running; then
     stop_tree "$LITE_PID_FILE"
     stopped=1
   fi
-  rm -f "$PID_FILE" "$LITE_PID_FILE"
+  # A full IDE still running from an older PocketCode: stop it too, it holds a lot of memory.
+  if pid_alive "$OLD_IDE_PID_FILE"; then
+    stop_tree "$OLD_IDE_PID_FILE"
+    stopped=1
+  fi
+  rm -f "$LITE_PID_FILE" "$OLD_IDE_PID_FILE"
   if [ "$stopped" -eq 0 ]; then
     echo "[ OK ] PocketCode is not running."
     return 0
@@ -256,187 +205,86 @@ cmd_stop() {
   echo "[ OK ] PocketCode stopped."
 }
 
-# Stop only the full IDE (used by update); PocketCode Lite keeps running.
-stop_ide() {
-  if is_running; then stop_tree "$PID_FILE"; fi
-  rm -f "$PID_FILE"
+cmd_status() {
+  if lite_healthy; then
+    lite_adopt || true
+    echo "PocketCode: running at $(lite_url)"
+  elif lite_running; then
+    echo "PocketCode: starting (not answering yet)"
+  else
+    echo "PocketCode: stopped (start with: pocketcode start)"
+  fi
+  echo "Files:      $PROJECTS"
+  echo "Log:        $LITE_LOG_FILE"
 }
 
-cmd_lite() {
-  local py i
-  if lite_answers; then
-    lite_adopt || true
-    echo "[ OK ] PocketCode Lite is already running: $(lite_url)"
-    return 0
-  fi
-  py=$(python_bin)
-  if [ -z "$py" ]; then
-    echo "[FAIL] Python is not installed. Run the PocketCode installer first."
-    return 1
-  fi
-  if [ ! -f "$LITE_DIR/server.py" ]; then
-    echo "[FAIL] PocketCode Lite is not installed ($LITE_DIR/server.py is missing)."
-    echo "       fix: run the PocketCode installer again"
-    return 1
-  fi
-  if lite_running; then stop_tree "$LITE_PID_FILE"; fi
-  mkdir -p "$RUN_DIR"
-  if [ "$IS_TERMUX" -eq 1 ] && command -v termux-wake-lock >/dev/null 2>&1; then
-    termux-wake-lock || true
-  fi
-  # --daemon: the server detaches itself, so it keeps running after this command (or the
-  # launcher app's request that ran it) has finished. It writes its own PID file.
-  rm -f "$LITE_PID_FILE"
-  if ! "$py" "$LITE_DIR/server.py" --port "$LITE_PORT" --daemon --pidfile "$LITE_PID_FILE" --log "$LITE_LOG_FILE" >"$LITE_LOG_FILE" 2>&1; then
-    echo "[FAIL] PocketCode Lite did not start:"
-    tail -n 5 "$LITE_LOG_FILE" 2>/dev/null || true
-    return 1
-  fi
-  for i in $(seq 1 20); do
-    if lite_healthy; then
-      echo "[ OK ] PocketCode Lite started. Open: $(lite_url)"
-      echo "       Your files are in: ${POCKETCODE_PROJECTS:-$HOME/projects}"
+# The PocketCode source folder: where the installer was run from, or the usual places.
+repo_dir() {
+  local d
+  for d in "$(cat "$REPO_FILE" 2>/dev/null || true)" "$HOME/pocketcode" "$SHARE/src"; do
+    if [ -n "$d" ] && [ -f "$d/lite/server.py" ] && [ -d "$d/.git" ]; then
+      echo "$d"
       return 0
     fi
-    sleep 1
   done
-  if lite_running; then
-    echo "[FAIL] PocketCode Lite was started but is not answering yet. Wait a moment, then run: pocketcode status"
-    echo "       To give up: pocketcode stop"
-    return 1
-  fi
-  rm -f "$LITE_PID_FILE"
-  echo "[FAIL] PocketCode Lite did not start. Last log lines ($LITE_LOG_FILE):"
-  tail -n 15 "$LITE_LOG_FILE" 2>/dev/null || true
   return 1
 }
 
-cmd_status() {
-  local version="not installed"
-  if command -v code-server >/dev/null 2>&1; then
-    version=$(cs_raw --version 2>/dev/null | head -n 1 || true)
-    version=${version:-installed but not working, run: pocketcode doctor}
-  fi
-  if lite_healthy; then
-    echo "Lite:    running at $(lite_url)"
-  else
-    echo "Lite:    stopped (start with: pocketcode lite)"
-  fi
-  if is_running; then
-    echo "Status:  running (pid $(cat "$PID_FILE"))"
-  else
-    echo "Status:  stopped"
-  fi
-  echo "Address: $(bind_addr)"
-  echo "URL:     $(url)"
-  echo "Version: code-server $version"
-}
-
 cmd_update() {
-  need_code_server
-  local was_running=0 failed=0 id
-  if is_running; then
-    was_running=1
-    stop_ide
+  local repo installer
+  if ! repo=$(repo_dir); then
+    echo "[FAIL] The PocketCode source folder was not found."
+    echo "       fix: git clone https://github.com/dnggr/pocketcode.git ~/pocketcode"
+    echo "            then: bash ~/pocketcode/installer/install-$([ "$IS_TERMUX" -eq 1 ] && echo termux || echo linux).sh"
+    return 1
   fi
-  echo "Updating code-server..."
-  if [ "$IS_TERMUX" -eq 1 ]; then
-    if pkg install -y code-server; then echo "[ OK ] code-server"; else echo "[FAIL] code-server"; failed=1; fi
-  else
-    if curl -fsSL https://code-server.dev/install.sh | sh; then echo "[ OK ] code-server"; else echo "[FAIL] code-server"; failed=1; fi
+  if ! git -C "$repo" pull --ff-only; then
+    echo "[FAIL] git pull in $repo did not work (changed files there, or no internet)."
+    echo "       fix: cd $repo && git status"
+    return 1
   fi
-  echo "Reinstalling extensions..."
-  local installed group
-  installed=$(installed_lower)
-  while IFS= read -r id; do
-    if cs --install-extension "$id" --force >/dev/null 2>&1; then
-      echo "[ OK ] $id"
-    else
-      echo "[FAIL] $id"
-      failed=1
-    fi
-  done < <(
-    ext_ids
-    for group in $GROUPS_AVAILABLE; do
-      if group_installed "$group" "$installed"; then ids_in "$(group_file "$group")"; fi
-    done
-  )
-  if [ -f "$SHARE/pocketcode-keys.vsix" ]; then
-    if cs --install-extension "$SHARE/pocketcode-keys.vsix" --force >/dev/null 2>&1; then
-      echo "[ OK ] $KEYS_ID"
-    else
-      echo "[FAIL] $KEYS_ID"
-      failed=1
-    fi
-  fi
-  if [ "$was_running" -eq 1 ]; then
-    cmd_start || failed=1
-  fi
-  return "$failed"
+  echo "[ OK ] Downloaded the latest PocketCode"
+  if [ "$IS_TERMUX" -eq 1 ]; then installer="$repo/installer/install-termux.sh"; else installer="$repo/installer/install-linux.sh"; fi
+  # The installer also restarts PocketCode when it is running, to load the new version.
+  bash "$installer"
 }
 
-need_group() {
-  case " $GROUPS_AVAILABLE " in
-    *" ${1:-} "*) ;;
-    *)
-      echo "Usage: pocketcode ${2} <group>"
-      local g
-      for g in $GROUPS_AVAILABLE; do echo "  $g   $(group_desc "$g")"; done
-      exit 1
-      ;;
-  esac
-  if [ ! -f "$(group_file "$1")" ]; then
-    echo "[FAIL] $(group_file "$1") is missing. Re-run the PocketCode installer."
-    exit 1
+# Delete the full IDE (code-server) that older PocketCode versions installed: about 500 MB.
+cmd_remove_ide() {
+  local found=0 answer d
+  local dirs=("$HOME/.local/share/code-server" "$HOME/.config/code-server" "$HOME/.cache/code-server")
+  command -v code-server >/dev/null 2>&1 && found=1
+  for d in "${dirs[@]}"; do [ -e "$d" ] && found=1; done
+  if [ "$found" -eq 0 ]; then
+    echo "[ OK ] The full IDE is not installed. Nothing to remove."
+    return 0
   fi
-}
-
-restart_hint() {
-  if is_running; then
-    echo "Reload the IDE page in your browser to apply."
+  echo "This deletes the full IDE (code-server), its extensions and its settings:"
+  for d in "${dirs[@]}"; do [ -e "$d" ] && echo "  $d"; done
+  command -v code-server >/dev/null 2>&1 && echo "  the code-server program"
+  echo "Your files in $PROJECTS are NOT touched."
+  if [ "${1:-}" != "--yes" ]; then
+    printf 'Delete them? [y/N] '
+    read -r answer || answer=""
+    case "$answer" in y | Y | yes | YES) ;; *) echo "[ OK ] Nothing deleted."; return 0 ;; esac
   fi
-}
-
-cmd_add() {
-  need_code_server
-  need_group "${1:-}" add
-  local id failed=0
-  echo "Installing: $(group_desc "$1")"
-  while IFS= read -r id; do
-    if cs --install-extension "$id" >/dev/null 2>&1; then
-      echo "[ OK ] $id"
+  if pid_alive "$OLD_IDE_PID_FILE"; then stop_tree "$OLD_IDE_PID_FILE"; fi
+  rm -f "$OLD_IDE_PID_FILE"
+  if command -v code-server >/dev/null 2>&1; then
+    if [ "$IS_TERMUX" -eq 1 ]; then
+      if pkg uninstall -y code-server >/dev/null 2>&1; then echo "[ OK ] code-server program removed"; else echo "[FAIL] pkg uninstall code-server"; fi
     else
-      echo "[FAIL] $id"
-      failed=1
+      echo "[ -- ] The code-server program stays: remove it with your package manager"
+      echo "       (for example: sudo apt remove code-server, or rm -r ~/.local/lib/code-server-*)"
     fi
-  done < <(ids_in "$(group_file "$1")")
-  restart_hint
-  return "$failed"
-}
-
-cmd_remove() {
-  need_code_server
-  need_group "${1:-}" remove
-  local id installed lower failed=0
-  installed=$(installed_lower)
-  echo "Removing: $(group_desc "$1")"
-  # Reverse order, so an extension is removed before the ones it depends on.
-  while IFS= read -r id; do
-    lower=$(echo "$id" | tr '[:upper:]' '[:lower:]')
-    if ! grep -qxF "$lower" <<<"$installed"; then
-      echo "[ OK ] $id (not installed)"
-    elif cs --uninstall-extension "$id" >/dev/null 2>&1; then
-      echo "[ OK ] $id removed"
-    elif ! grep -qxF "$lower" <<<"$(installed_lower)"; then
-      # Already gone: it was removed together with the extension that depended on it.
-      echo "[ OK ] $id removed"
-    else
-      echo "[FAIL] $id"
-      failed=1
+  fi
+  for d in "${dirs[@]}"; do
+    if [ -e "$d" ]; then
+      if rm -r "$d"; then echo "[ OK ] deleted $d"; else echo "[FAIL] could not delete $d"; fi
     fi
-  done < <(ids_in "$(group_file "$1")" | sed '1!G;h;$!d')
-  restart_hint
-  return "$failed"
+  done
+  rm -f "$SHARE/extensions.txt" "$SHARE/extensions-db.txt" "$SHARE/extensions-ai.txt" \
+    "$SHARE/android-as-linux.js" "$SHARE/pocketcode-keys.vsix" "$SHARE/settings.android.json"
 }
 
 DOCTOR_FAILS=0
@@ -451,84 +299,60 @@ check() { # check "name" "fix" command...
     DOCTOR_FAILS=$((DOCTOR_FAILS + 1))
   fi
 }
-
+optional() { # optional "name" "how to add" command...
+  local name=$1 fix=$2
+  shift 2
+  if "$@" >/dev/null 2>&1; then
+    echo "[PASS] $name"
+  else
+    echo "[ -- ] $name: not installed"
+    echo "       add: $fix"
+  fi
+}
 has() { command -v "$1" >/dev/null 2>&1; }
-pymod() { python3 -c "import $1"; }
-bound_local() { case "$(bind_addr)" in 127.0.0.1:* | localhost:*) return 0 ;; *) return 1 ;; esac; }
-node_ok() { [ "$(node -p 'process.versions.node.split(".")[0]')" -ge 20 ]; }
+pymod() { "$(python_bin)" -c "import $1"; }
+lite_parses() { "$(python_bin)" -c "import ast,sys; ast.parse(open(sys.argv[1]).read())" "$LITE_DIR/server.py"; }
+has_c() { has clang || has gcc || has cc; }
+has_cpp() { has clang++ || has g++ || has c++; }
 
 cmd_doctor() {
-  local pkg_fix pip_fix rerun installed id lower group
+  local pkg_fix rerun
   if [ "$IS_TERMUX" -eq 1 ]; then
     pkg_fix="pkg install -y"
-    pip_fix="pip install"
-    rerun="re-run installer/install-termux.sh"
+    rerun="bash ~/pocketcode/installer/install-termux.sh"
   else
     pkg_fix="sudo apt install -y"
-    pip_fix="python3 -m pip install --user --break-system-packages"
-    rerun="re-run installer/install-linux.sh"
+    rerun="bash ~/pocketcode/installer/install-linux.sh"
   fi
 
-  echo "== Runtimes =="
-  check "code-server" "$rerun" cs_raw --version
-  if [ "$IS_TERMUX" -eq 1 ]; then
-    check "python" "$pkg_fix python" has python3
-    check "node (20+)" "$pkg_fix nodejs-lts" node_ok
-    check "sqlite3" "$pkg_fix sqlite" has sqlite3
-    check "redis-server" "$pkg_fix redis" has redis-server
-    check "ruff" "$pkg_fix ruff" has ruff
+  echo "== PocketCode =="
+  check "editor files ($LITE_DIR)" "$rerun" test -f "$LITE_DIR/server.py" -a -f "$LITE_DIR/web/app.js"
+  check "python" "$pkg_fix $([ "$IS_TERMUX" -eq 1 ] && echo python || echo python3)" test -n "$(python_bin)"
+  check "editor code loads" "$rerun" lite_parses
+  check "python module: sqlite3 (SQL files)" "$pkg_fix $([ "$IS_TERMUX" -eq 1 ] && echo python || echo libsqlite3-0)" pymod sqlite3
+  check "python module: pty (running programs)" "PocketCode needs Linux, Android (Termux) or WSL2" pymod pty
+  if lite_healthy; then
+    echo "[PASS] running at $(lite_url)"
+  elif port_taken; then
+    echo "[FAIL] port $LITE_PORT is used by another program"
+    echo "       fix: close it, or: POCKETCODE_LITE_PORT=8085 pocketcode start"
+    DOCTOR_FAILS=$((DOCTOR_FAILS + 1))
   else
-    check "python3" "$pkg_fix python3 python3-pip python3-venv" has python3
-    check "node (20+)" "install Node.js LTS (NodeSource or nvm), then $rerun" node_ok
-    check "sqlite3" "$pkg_fix sqlite3" has sqlite3
-    check "redis-server" "$pkg_fix redis-server" has redis-server
-    check "ruff" "$pip_fix ruff" has ruff
-  fi
-  check "npm" "reinstall Node.js LTS" has npm
-  check "pip" "$rerun" python3 -m pip --version
-  check "postgresql (psql)" "$pkg_fix postgresql" has psql
-  check "git" "$pkg_fix git" has git
-  check "ripgrep (rg)" "$pkg_fix ripgrep" has rg
-  check "curl" "$pkg_fix curl" has curl
-  check "python module: redis" "$pip_fix redis" pymod redis
-  check "python module: tinydb" "$pip_fix tinydb" pymod tinydb
-  check "python module: pymongo" "$pip_fix pymongo" pymod pymongo
-
-  echo "== Config =="
-  check "settings.json" "$rerun" test -f "$CS_USER_DIR/settings.json"
-  check "keybindings.json" "$rerun" test -f "$CS_USER_DIR/keybindings.json"
-  check "code-server config" "$rerun" test -f "$CS_CONFIG"
-  check "bound to localhost only ($(bind_addr))" "set 'bind-addr: 127.0.0.1:8080' in $CS_CONFIG" bound_local
-  check "extension list ($EXT_LIST)" "$rerun" test -f "$EXT_LIST"
-  if [ "$IS_TERMUX" -eq 1 ]; then
-    check "android-as-linux.js shim" "$rerun" test -f "$SHIM"
+    echo "[ -- ] not running (start with: pocketcode start)"
   fi
 
-  echo "== PocketCode Lite =="
-  check "lite editor files ($LITE_DIR)" "$rerun" test -f "$LITE_DIR/server.py" -a -f "$LITE_DIR/web/app.js"
-  check "lite server starts (python3 can load it)" "$rerun" python3 -c "import ast,sys; ast.parse(open(sys.argv[1]).read())" "$LITE_DIR/server.py"
+  echo "== Languages =="
+  optional "JavaScript (node)" "$pkg_fix $([ "$IS_TERMUX" -eq 1 ] && echo nodejs-lts || echo nodejs)" has node
+  optional "C (clang or gcc)" "$pkg_fix $([ "$IS_TERMUX" -eq 1 ] && echo clang || echo build-essential)" has_c
+  optional "C++ (clang++ or g++)" "$pkg_fix $([ "$IS_TERMUX" -eq 1 ] && echo clang || echo build-essential)" has_cpp
+  optional "pip (Python packages)" "$pkg_fix $([ "$IS_TERMUX" -eq 1 ] && echo python-pip || echo python3-pip)" "$(python_bin)" -m pip --version
+  optional "git" "$pkg_fix git" has git
 
-  echo "== Extensions =="
-  installed=$(installed_lower)
-  while IFS= read -r id; do
-    lower=$(echo "$id" | tr '[:upper:]' '[:lower:]')
-    check "$id" "code-server --install-extension $id   (on Android: pocketcode update)" \
-      grep -qxF "$lower" <<<"$installed"
-  done < <(ext_ids)
-  check "$KEYS_ID (key row)" "$rerun" grep -qxF "$KEYS_ID" <<<"$installed"
-
-  echo "== Optional groups =="
-  for group in $GROUPS_AVAILABLE; do
-    if group_installed "$group" "$installed"; then
-      while IFS= read -r id; do
-        lower=$(echo "$id" | tr '[:upper:]' '[:lower:]')
-        check "$group: $id" "pocketcode add $group" grep -qxF "$lower" <<<"$installed"
-      done < <(ids_in "$(group_file "$group")")
-    else
-      echo "[ -- ] $group: not installed. $(group_desc "$group")"
-      echo "       add: pocketcode add $group"
-    fi
-  done
+  if has code-server || [ -d "$HOME/.local/share/code-server" ]; then
+    echo "== Space =="
+    echo "[ -- ] The old full IDE (code-server) is still installed and takes about 500 MB."
+    echo "       free it: pocketcode remove-ide"
+  fi
 
   echo
   if [ "$DOCTOR_FAILS" -eq 0 ]; then
@@ -543,31 +367,29 @@ usage() {
   cat <<USAGE
 Usage: pocketcode <command>
 
-  start    Start the editor: PocketCode Lite, made for phones (http://127.0.0.1:8081)
-  ide      Start the full IDE, VS Code in the browser (http://127.0.0.1:8080; heavy: about 1 GB of memory)
-  stop     Stop both
-  status   Running or not, address, version
-  update   Update code-server and reinstall extensions
-  doctor   Check every runtime and extension (PASS/FAIL with the fix)
-  add <group>      Install an optional extension group
-  remove <group>   Uninstall an optional extension group
-
-Optional groups (not installed by default, to save memory):
-  db   database tools (SQLTools, Database Client, MongoDB)
-  ai   AI tab autocomplete (Continue)
+  start       Start the editor in the background (http://127.0.0.1:$LITE_PORT). The default.
+  stop        Stop it
+  restart     Stop, then start (after changing settings or files by hand)
+  status      Running or not, where your files are
+  update      Download the latest PocketCode and install it
+  doctor      Check Python, the languages and the editor (PASS/FAIL with the fix)
+  remove-ide  Delete the full IDE that older PocketCode versions installed (frees about 500 MB)
 USAGE
 }
 
-# "start" and plain "pocketcode" open the simple editor; the heavy full IDE is "ide".
 case "${1:-start}" in
-  start | lite) cmd_lite ;;
-  ide | full) cmd_start ;;
+  start | lite) cmd_start ;;
   stop) cmd_stop ;;
+  restart) cmd_stop >/dev/null; cmd_start ;;
   status) cmd_status ;;
   update) cmd_update ;;
   doctor) cmd_doctor ;;
-  add) cmd_add "${2:-}" ;;
-  remove) cmd_remove "${2:-}" ;;
+  remove-ide) cmd_remove_ide "${2:-}" ;;
+  ide | full)
+    echo "[FAIL] The full IDE is no longer part of PocketCode. Use: pocketcode start  ($(lite_url))"
+    echo "       To free the space it used: pocketcode remove-ide"
+    exit 1
+    ;;
   -h | --help | help) usage ;;
   *)
     usage

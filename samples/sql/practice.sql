@@ -1,14 +1,10 @@
 -- PocketCode sample: SQL
 --
--- Run with SQLite (no setup). In the terminal, from this folder:
---   sqlite3 -header -column practice.db < practice.sql
+-- Run it: tap ▶ at the top of the screen. Results show as tables in the output panel.
+-- The data is kept in practice.db next to this file (SQLite, no setup).
 --
 -- Run it as many times as you like: it rebuilds the tables each time.
--- To explore afterwards:  sqlite3 practice.db   then type queries, .tables, .quit
---
--- The same file also runs on PostgreSQL:
---   psql -d YOUR_DATABASE -f practice.sql
--- (see docs/troubleshooting.md, "PostgreSQL", for starting a server)
+-- Select one query and tap ▶ to run only that query.
 
 DROP TABLE IF EXISTS enrollments;
 DROP TABLE IF EXISTS students;

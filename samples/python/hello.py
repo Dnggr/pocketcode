@@ -1,8 +1,6 @@
 # PocketCode sample: Python
 #
-# Run it, either way:
-#   - key row: page 3, tap the Run button (▶)
-#   - terminal: python hello.py      (on Linux/WSL2: python3 hello.py)
+# Run it: tap ▶ at the top of the screen.
 #
 # Expected output:
 #   Hi Ana

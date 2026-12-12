@@ -1,8 +1,0 @@
-{
-  "window.commandCenter": false,
-  "workbench.layoutControl.enabled": false,
-  "workbench.navigationControl.enabled": false,
-  "workbench.editor.empty.hint": "hidden",
-  "pocketcode.keys.phoneLayout": true,
-  "terminal.integrated.env.linux": { "NODE_OPTIONS": null }
-}

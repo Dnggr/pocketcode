@@ -1,8 +1,7 @@
-// Injected into the IDE page by the PocketCode launcher app.
+// Injected into the editor page by the PocketCode launcher app.
 //
 // An Android WebView cannot grant a page permission to read the clipboard, so
-// navigator.clipboard.readText() always fails there. The IDE's Paste command needs it, and the
-// Continue extension reads the clipboard before every AI completion and gives up when that fails.
+// navigator.clipboard.readText() always fails there, and the editor's Paste needs it.
 // The app exposes Android's clipboard as window.PocketCodeClipboard; route the page's calls to it.
 (function () {
   var bridge = window.PocketCodeClipboard;

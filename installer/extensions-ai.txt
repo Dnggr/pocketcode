@@ -1,4 +1,0 @@
-# Optional group "ai": AI tab autocomplete. About 230 MB of RAM while the IDE runs.
-# Install with: pocketcode add ai      Remove with: pocketcode remove ai
-# Needs a model: edit ~/.continue/config.yaml (README section 9).
-Continue.continue

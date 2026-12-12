@@ -7,7 +7,7 @@ streams their output to the page, and installs Python packages.
 
 Usage:  python3 server.py [--port 8081] [--root ~/projects]
 
-It listens on 127.0.0.1 only. Like the full IDE, it has no password: anything that can reach
+It listens on 127.0.0.1 only. It has no password: anything that can reach
 this address on the device can run code as you. Requests from web pages on other sites are refused.
 """
 
@@ -95,7 +95,7 @@ class Proc:
         full_env = dict(os.environ)
         full_env.update({"PYTHONUNBUFFERED": "1", "PYTHONIOENCODING": "utf-8", "FORCE_COLOR": "0", "NO_COLOR": "1",
                          "TERM": "dumb", "PYTHON_BASIC_REPL": "1", "PYTHON_COLORS": "0"})
-        # The full IDE's Android shim must not leak into programs the user runs.
+        # A NODE_OPTIONS left over from the old full IDE (or the shell) must not leak into programs.
         full_env.pop("NODE_OPTIONS", None)
         if env:
             full_env.update(env)
@@ -1204,7 +1204,6 @@ class Handler(BaseHTTPRequestHandler):
                 "termux": IS_TERMUX,
                 "python": "%d.%d.%d" % sys.version_info[:3],
                 "node": bool(which("node", "nodejs")),
-                "fullIde": bool(which("pocketcode")) and bool(which("code-server")),
                 "previewPort": PREVIEW_PORT,
             }
         if path == "/api/search":
@@ -1279,11 +1278,6 @@ class Handler(BaseHTTPRequestHandler):
             if data.get("action") == "uninstall":
                 return {"id": uninstall_package(name)}
             return {"id": install_package(name)}
-        if path == "/api/full-ide":
-            pocketcode = which("pocketcode")
-            if not pocketcode:
-                raise ApiError("The full IDE is not installed.")
-            return {"id": start_proc([pocketcode, "ide"], ROOT, "pocketcode ide")}
         raise ApiError("Not found.", 404)
 
 

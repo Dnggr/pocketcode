@@ -1,10 +1,10 @@
 # PocketCode sample: NoSQL document store (TinyDB)
 #
 # No server needed. TinyDB keeps documents in a JSON file next to this script.
-# Run:
-#   python tinydb_basics.py      (on Linux/WSL2: python3 tinydb_basics.py)
+# Run it: tap ▶ at the top of the screen.
+# (If it says "No module named 'tinydb'": settings ⚙ -> Python packages -> install tinydb.)
 #
-# Afterwards open practice_db.json in the editor to see how the documents are stored.
+# Afterwards open practice_db.json in the files list to see how the documents are stored.
 
 from pathlib import Path
 

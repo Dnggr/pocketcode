@@ -42,7 +42,7 @@ import java.util.concurrent.Executors;
  *
  * The editor itself (PocketCode Lite, Python, Node...) runs inside Termux. This app only:
  *   1. asks Termux to run "pocketcode lite" (the same as "pocketcode start") when the editor is not running yet,
- *   2. shows it full screen in a WebView (and the full IDE, when opened from the editor's menu),
+ *   2. shows it full screen in a WebView,
  *   3. sends every other address (web page previews, documentation links) to the phone's browser.
  */
 public class MainActivity extends Activity {
@@ -50,8 +50,6 @@ public class MainActivity extends Activity {
     private static final String IDE_HOST = "127.0.0.1";
     /** PocketCode Lite: what the app opens. */
     private static final int IDE_PORT = 8081;
-    /** The full IDE (code-server), reachable from the Lite menu. */
-    private static final int FULL_IDE_PORT = 8080;
     /** Lite serves the user's own web pages here; they belong in the browser, not in this app. */
     private static final String PREVIEW_PATH = "/view/";
     private static final String IDE_URL = "http://" + IDE_HOST + ":" + IDE_PORT + "/";
@@ -148,17 +146,12 @@ public class MainActivity extends Activity {
     }
 
     /**
-     * Back never closes the editor by accident: from the full IDE it returns to PocketCode Lite;
-     * in Lite it first closes whatever is open (menu, dialog, files, settings, find, output),
-     * and only then sends the app to the background.
+     * Back never closes the editor by accident: it first closes whatever is open in the editor
+     * (menu, dialog, files, settings, find, output), and only then sends the app to the background.
      */
     @Override
     public void onBackPressed() {
         String current = web != null && ideShown ? web.getUrl() : null;
-        if (current != null && Uri.parse(current).getPort() == FULL_IDE_PORT) {
-            web.loadUrl(IDE_URL);
-            return;
-        }
         if (current != null && Uri.parse(current).getPort() == IDE_PORT) {
             web.evaluateJavascript(
                     "(function(){try{if(typeof window.pocketcodeBack!=='function')return 2;"
@@ -443,11 +436,7 @@ public class MainActivity extends Activity {
             public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
                 // The IDE page itself failed to load: the server is gone. Start it again.
                 if (request.isForMainFrame() && isIde(request.getUrl())) {
-                    if (request.getUrl().getPort() == FULL_IDE_PORT) {
-                        view.loadUrl(IDE_URL);   // the full IDE is gone: back to the editor
-                    } else {
-                        start();
-                    }
+                    start();
                 }
             }
 
@@ -508,7 +497,7 @@ public class MainActivity extends Activity {
             }
         });
 
-        // Downloads (for example "Download..." in the Explorer) are handled by the browser.
+        // Downloads ("Download to phone", "Back up all files") are handled by the browser.
         // Only real web addresses: a blob: address made by the page means nothing to another app.
         web.setDownloadListener((url, userAgent, disposition, mimeType, length) -> {
             if (url != null && (url.startsWith("http://") || url.startsWith("https://"))) {
@@ -658,7 +647,7 @@ public class MainActivity extends Activity {
         String scheme = uri.getScheme();
         boolean web = "http".equals(scheme) || "ws".equals(scheme);
         boolean local = IDE_HOST.equals(uri.getHost()) || "localhost".equals(uri.getHost());
-        boolean ours = uri.getPort() == IDE_PORT || uri.getPort() == FULL_IDE_PORT;
+        boolean ours = uri.getPort() == IDE_PORT;
         String path = uri.getPath();
         boolean preview = uri.getPort() == IDE_PORT && path != null && path.startsWith(PREVIEW_PATH);
         return web && local && ours && !preview;
