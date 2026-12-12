@@ -184,8 +184,8 @@ cmd_start() {
   else
     rm -f "$PID_FILE"
     if is_healthy; then
-      echo "[FAIL] Something else is already answering at $(url) (not started by 'pocketcode start')."
-      echo "       fix: stop that process (for example: pkill -f code-server), then run 'pocketcode start'"
+      echo "[FAIL] Something else is already answering at $(url) (not started by 'pocketcode ide')."
+      echo "       fix: stop that process (for example: pkill -f code-server), then run 'pocketcode ide'"
       return 1
     fi
     mkdir -p "$RUN_DIR"
@@ -543,8 +543,8 @@ usage() {
   cat <<USAGE
 Usage: pocketcode <command>
 
-  lite     Start PocketCode Lite, the light phone-first editor (http://127.0.0.1:8081)
-  start    Start the full IDE in the background and print the URL (heavy: about 1 GB of memory)
+  start    Start the editor: PocketCode Lite, made for phones (http://127.0.0.1:8081)
+  ide      Start the full IDE, VS Code in the browser (http://127.0.0.1:8080; heavy: about 1 GB of memory)
   stop     Stop both
   status   Running or not, address, version
   update   Update code-server and reinstall extensions
@@ -558,9 +558,10 @@ Optional groups (not installed by default, to save memory):
 USAGE
 }
 
-case "${1:-}" in
-  lite) cmd_lite ;;
-  start) cmd_start ;;
+# "start" and plain "pocketcode" open the simple editor; the heavy full IDE is "ide".
+case "${1:-start}" in
+  start | lite) cmd_lite ;;
+  ide | full) cmd_start ;;
   stop) cmd_stop ;;
   status) cmd_status ;;
   update) cmd_update ;;

@@ -207,8 +207,8 @@ echo
 echo "Next:"
 echo "  1. Open a new terminal (or run: source ~/.bashrc)"
 echo "  2. pocketcode doctor"
-echo "  3. Light editor:  pocketcode lite    then open http://127.0.0.1:8081"
-echo "     Full IDE:      pocketcode start   then open http://127.0.0.1:8080"
+echo "  3. Editor:    pocketcode start   then open http://127.0.0.1:8081"
+echo "     Full IDE:  pocketcode ide     then open http://127.0.0.1:8080"
 
 if [ "${#FAILED[@]}" -gt 0 ] || [ "${#EXT_FAILED[@]}" -gt 0 ]; then
   exit 1

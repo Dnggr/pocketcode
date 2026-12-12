@@ -226,7 +226,7 @@ else
   step "termux-setup-storage" termux-setup-storage || true
 fi
 step "termux-wake-lock" termux-wake-lock || true
-# The PocketCode launcher app starts the IDE by asking Termux to run "pocketcode start".
+# The PocketCode launcher app starts the editor by asking Termux to run "pocketcode lite".
 # Termux only accepts that when this setting is on, and only from apps you have granted the
 # "Run commands in Termux environment" permission.
 allow_external_apps() {
@@ -265,10 +265,10 @@ Optional, not installed by default to save memory:
 
 Next:
   1. pocketcode doctor
-  2. Install the PocketCode launcher app (see the README): one tap opens the light editor.
-     Without the app: run  pocketcode lite  and open http://127.0.0.1:8081 in Chrome.
-  3. The full IDE (heavy, about 1 GB of memory): pocketcode start, then http://127.0.0.1:8080
-     or the app's menu -> Open the full IDE.
+  2. Install the PocketCode launcher app (see the README): one tap opens the editor.
+     Without the app: run  pocketcode start  and open http://127.0.0.1:8081 in Chrome.
+  3. Only if you need it, the full IDE (heavy, about 1 GB of memory): pocketcode ide,
+     then http://127.0.0.1:8080, or in the editor: settings -> Open the full IDE.
 
 Keyboard: the key row at the bottom of the IDE covers Tab, Esc, arrows and symbols.
 For real Ctrl shortcuts (Ctrl+S, Ctrl+P, Ctrl+/), install the "Unexpected Keyboard"

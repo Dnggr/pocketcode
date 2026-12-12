@@ -17,18 +17,18 @@ Logs:
 Linux/WSL2: open a new terminal, or run `source ~/.bashrc`. The command lives in `~/.local/bin`.
 Android: re-run `installer/install-termux.sh`.
 
-**`pocketcode start` says something else is already answering**
+**`pocketcode ide` says something else is already answering**
 Another code-server is using the port. Stop it, then start again:
 
 ```bash
 pkill -f code-server
-pocketcode start
+pocketcode ide
 ```
 
 **The page does not load at `http://127.0.0.1:8080`**
 
 1. `pocketcode status` must say `running`.
-2. If it says `stopped`, run `pocketcode start` and read the error it prints.
+2. If it says `stopped`, run `pocketcode ide` and read the error it prints.
 3. Use `http://`, not `https://`.
 4. Open it on the same device that runs PocketCode. The server only listens on localhost on purpose.
 
@@ -36,7 +36,7 @@ pocketcode start
 Android is killing Termux.
 
 1. Android Settings → Apps → Termux → Battery → **Unrestricted** (or turn off battery optimisation).
-2. `pocketcode start` takes a wake lock. Check the Termux notification says "wake lock held".
+2. `pocketcode ide` takes a wake lock. Check the Termux notification says "wake lock held".
 3. Some phones (Xiaomi, Oppo, Vivo, Huawei, Samsung) have an extra "auto-start" or "sleeping apps"
    list. Take Termux off it.
 4. On Android 12 and newer, if Termux shows `[Process completed (signal 9)]`, the system's phantom
@@ -100,7 +100,7 @@ Tap `⌨` on page 1 to switch between editor keys and terminal keys.
 Run `pocketcode update`. It retries every extension. Failures are usually a dropped connection.
 
 **Android: "extension is not compatible" or it refuses to install**
-The platform shim is not loaded. Always start with `pocketcode start`, never plain `code-server`.
+The platform shim is not loaded. Always start with `pocketcode ide`, never plain `code-server`.
 `pocketcode doctor` must show PASS for `android-as-linux.js shim`.
 
 **I cannot find an extension I know from VS Code**
@@ -287,7 +287,7 @@ Windows shuts WSL down when nothing is using it. Keep the Ubuntu window open whi
 
 **The browser on Windows cannot open `http://127.0.0.1:8080`**
 Run `pocketcode status` inside the Ubuntu (WSL) terminal first. If it is running and the page
-still does not open, run `wsl --shutdown` in PowerShell, open Ubuntu again, and `pocketcode start`.
+still does not open, run `wsl --shutdown` in PowerShell, open Ubuntu again, and `pocketcode ide`.
 
 ---
 

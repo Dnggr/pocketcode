@@ -65,9 +65,19 @@
 
   // ask(title, initial) -> text or null.  confirmBox(title) -> true/false.
   var dialogDone = null;
-  function openDialog(title, initial, withInput, okLabel) {
+  function openDialog(title, initial, withInput, okLabel, choices) {
     return new Promise(function (resolve) {
       $("dialog-title").textContent = title;
+      var select = $("dialog-select");
+      select.hidden = !choices;
+      select.textContent = "";
+      select.onchange = null;
+      (choices ? choices.list : []).forEach(function (choice) {
+        var option = el("option", "", choice[1]);
+        option.value = choice[0];
+        select.appendChild(option);
+      });
+      if (choices) { select.value = choices.value; select.onchange = choices.onchange || null; }
       $("dialog-input").hidden = !withInput;
       $("dialog-input").value = initial || "";
       $("dialog-ok").textContent = okLabel || "OK";
@@ -127,6 +137,11 @@
     ts: { name: "javascript", typescript: true }, html: "htmlmixed", htm: "htmlmixed", xml: "xml", svg: "xml", css: "css",
     sql: "text/x-sqlite", sh: "shell", bash: "shell", md: "markdown", c: "text/x-csrc", cpp: "text/x-c++src"
   };
+  // The languages a new file can be in. The file name ending decides how it runs.
+  var LANGUAGES = [["py", "Python"], ["js", "JavaScript"], ["sql", "SQL"], ["html", "HTML"], ["c", "C"], ["cpp", "C++"],
+    ["sh", "Shell"], ["css", "CSS"], ["json", "JSON"], ["md", "Markdown"], ["txt", "Text"]];
+  var LANGUAGE_NAME = {};
+  LANGUAGES.forEach(function (language) { LANGUAGE_NAME[language[0]] = language[1]; });
   function extOf(path) { var m = /\.([A-Za-z0-9]+)$/.exec(path); return m ? m[1].toLowerCase() : ""; }
   function baseName(path) { return path.split("/").pop(); }
   function parentOf(path) { var i = path.lastIndexOf("/"); return i < 0 ? "" : path.slice(0, i); }
@@ -149,7 +164,7 @@
     autoCloseBrackets: true,
     matchBrackets: true,
     styleActiveLine: true,
-    lineWrapping: !!saved.wrap,
+    lineWrapping: saved.wrap === undefined ? true : !!saved.wrap,   // on by default: no sideways scrolling on a phone
     viewportMargin: 30,
     autocapitalize: false,
     autocorrect: false,
@@ -205,6 +220,44 @@
     if (tab.node) { tab.node.classList.toggle("dirty", tab.doc.getValue() !== tab.saved); }
   }
 
+  function showLanguage() {
+    var select = $("lang"), ext = active ? extOf(active.path) : "", list = LANGUAGES.slice();
+    if (ext && !LANGUAGE_NAME[ext]) { list.push([ext, "." + ext]); }   // a kind of file not in the list
+    if (!active) { list.unshift(["", "Language"]); }
+    select.textContent = "";
+    list.forEach(function (language) {
+      var option = el("option", "", language[1]);
+      option.value = language[0];
+      select.appendChild(option);
+    });
+    select.value = active ? ext : "";
+  }
+  // Picking another language changes the open file: hello.py becomes hello.js. A file that
+  // still holds only its starter example gets the new language's example.
+  $("lang").addEventListener("change", function () {
+    var want = this.value, tab = active;
+    if (!tab) { showLanguage(); newItem(false, want); return; }
+    var old = extOf(tab.path), text = tab.doc.getValue();
+    if (want === old) { return; }
+    var untouched = !text.trim() || text === TEMPLATES[old];
+    var stem = baseName(tab.path).replace(/\.[^.]*$/, "") || "main";
+    var target = join(parentOf(tab.path), stem + "." + want);
+    var question = untouched ? Promise.resolve(true)
+      : confirmBox("Make " + baseName(tab.path) + " a " + LANGUAGE_NAME[want] + " file?\nIt will be renamed to " + baseName(target) + ". Your code stays as it is.", "Change");
+    question.then(function (yes) {
+      if (!yes) { showLanguage(); return; }
+      return saveNow(tab).then(function (saved) {
+        if (!saved) { throw new Error("Could not save the file, so its language was not changed."); }
+        return post("/api/rename", { from: tab.path, to: target });
+      }).then(function (done) {
+        retarget(tab.path, done.path);
+        if (untouched) { tab.doc.setValue(TEMPLATES[want] || ""); }
+        activate(tab);
+        toast(baseName(done.path) + " \u2192 " + LANGUAGE_NAME[want]);
+      });
+    }).catch(function (error) { showLanguage(); fail(error); });
+  });
+
   function activate(tab) {
     showProblem(null);   // while the old document is still in the editor
     active = tab;
@@ -212,6 +265,7 @@
     var mode = MODES[extOf(tab.path)] || null;
     if (typeof mode !== "string" || cm.getOption("mode") !== mode) { cm.setOption("mode", mode); }   // a renamed file may need another
     fillKeys(KEY_KIND[extOf(tab.path)] || "py");
+    showLanguage();
     var unit = indentFor(tab.path);
     cm.setOption("indentUnit", unit);
     cm.setOption("tabSize", unit);
@@ -374,6 +428,7 @@
         active = null;
         if (tabs.length) { activate(tabs[Math.min(index, tabs.length - 1)]); return; }
         cm.swapDoc(CodeMirror.Doc(""));
+        showLanguage();
       }
       renderTabs();
       remember();
@@ -899,7 +954,6 @@
   $("btn-run").addEventListener("click", run);
   $("btn-output").addEventListener("click", function () { showOutput($("output").hidden); });
   $("out-close").addEventListener("click", function () { showOutput(false); });
-  $("out-clear").addEventListener("click", function () { clearOutput(); if (!running) { setStatus(""); } });
   $("out-size").addEventListener("click", function () { $("output").classList.toggle("tall"); cm.refresh(); });
   $("out-stop").addEventListener("click", stop);
   $("stdin-eof").addEventListener("click", function () {
@@ -933,6 +987,11 @@
     loadDir(dir);
   }
   function closeDrawer() { $("drawer").hidden = true; shade(false); }
+  $("dialog-input").addEventListener("input", function () {
+    // Typing a name with a known ending picks that language in the dropdown.
+    var select = $("dialog-select"), ext = extOf(this.value);
+    if (!select.hidden && LANGUAGE_NAME[ext]) { select.value = ext; }
+  });
 
   function sizeText(bytes) {
     return bytes < 1024 ? bytes + " B" : bytes < 1048576 ? Math.round(bytes / 1024) + " KB" : (bytes / 1048576).toFixed(1) + " MB";
@@ -967,9 +1026,21 @@
     });
   }
 
-  function newItem(isDir) {
-    ask(isDir ? "New folder name" : "New file name (for example main.py)", isDir ? "" : "main.py").then(function (name) {
+  function newItem(isDir, language) {
+    var lastLanguage = language ||
+      (active && /^(py|js|sql|html|c|cpp|sh)$/.test(extOf(active.path)) ? extOf(active.path) : "py");
+    var question = isDir ? ask("New folder name", "") : openDialog("New file: pick the language, then a name", "main." + lastLanguage, true, "Create", {
+      list: LANGUAGES, value: lastLanguage,
+      onchange: function () {   // keep the name's ending in step with the language
+        var input = $("dialog-input"), stem = input.value.trim().replace(/\.[A-Za-z0-9]+$/, "") || "main";
+        input.value = stem + "." + this.value;
+        input.focus();
+        try { input.setSelectionRange(0, stem.length); } catch (e) { /* ignore */ }
+      }
+    });
+    question.then(function (name) {
       if (!name) { return; }
+      if (!isDir && !/\.[A-Za-z0-9]+$/.test(name)) { name += "." + $("dialog-select").value; }   // "main" -> "main.py"
       var path = join(dir, name.replace(/^\/+/, ""));
       // The folder on screen may have been deleted elsewhere: do not quietly bring it back.
       get("/api/tree?path=" + q(dir)).catch(function () {
@@ -1145,11 +1216,6 @@
       ["pip", "Python packages", "Install libraries from pypi.org", openPackages],
       [">>>", "Python console", "Try Python one line at a time", function () { startConsole("python"); }],
       ["$", "Run a command", "ls, git, pip, python -m ...", runCommand],
-      ["\u25B6+", "Run with arguments", "Run the open file with extra words", runWithArguments],
-      ["Aa", "Search all files", "Find text in every project file", searchFiles],
-      ["{ }", "Format file", "Tidy a .py or .json file", formatFile],
-      ["cp", "Copy output", "Copy everything in the output panel", function () { copyText($("out-body").innerText); }],
-      ["\u21AA", "Share this file", "Send its text to another app", shareFile],
       ["zip", "Back up all files", "Save all projects to the phone as a .zip", function () { location.href = "/zip/"; }],
       ["?", "Help", "What every button does", showHelp]
     ];
@@ -1180,8 +1246,6 @@
     $("font-size").textContent = String(fontSize);
     $("theme-dark").className = light ? "" : "on";
     $("theme-light").className = light ? "on" : "";
-    $("wrap-toggle").classList.toggle("on", !!cm.getOption("lineWrapping"));
-    $("wrap-toggle").setAttribute("aria-checked", cm.getOption("lineWrapping") ? "true" : "false");
   }
   $("btn-settings").addEventListener("click", function (event) { event.stopPropagation(); openSettings(); });
   $("settings-close").addEventListener("click", closeSettings);
@@ -1189,7 +1253,8 @@
   $("font-up").addEventListener("click", function () { fontSize = Math.min(24, fontSize + 1); applyFontSize(); remember(); showLook(); });
   $("theme-dark").addEventListener("click", function () { light = false; applyTheme(); remember(); showLook(); });
   $("theme-light").addEventListener("click", function () { light = true; applyTheme(); remember(); showLook(); });
-  $("wrap-toggle").addEventListener("click", function () { cm.setOption("lineWrapping", !cm.getOption("lineWrapping")); remember(); showLook(); });
+  $("out-copy").addEventListener("click", function () { copyText($("out-body").innerText); });
+  $("find-all").addEventListener("click", function () { closeFind(); searchFiles(); });
   $("btn-new").addEventListener("click", function () { closeMenu(); newItem(false); });
   $("btn-find").addEventListener("click", function () {
     closeMenu();
@@ -1382,6 +1447,10 @@
     var sql = extOf(active.path) === "sql";
     showMenu((sql ? [["Create table\u2026", openTableForm]] : []).concat([
       ["Insert snippet\u2026", function () { setTimeout(function () { snippetMenu(anchor); }, 0); }],
+      ["Run with arguments\u2026", runWithArguments],
+      ["Format file", formatFile],
+      ["Share\u2026", shareFile],
+      ["Wrap long lines: " + (cm.getOption("lineWrapping") ? "on" : "off"), function () { cm.setOption("lineWrapping", !cm.getOption("lineWrapping")); remember(); }],
       null,
       ["Select all", function () { cm.execCommand("selectAll"); }],
       ["Copy", function () { copyText(selectedOrLine()); }],
@@ -1560,7 +1629,8 @@
     ["\u25B6", "Runs the open file. It turns into a red stop button while the program runs."],
     ["\u2630", "Your files. Tap \u22EF next to a file to rename, move, delete or download it."],
     ["\uD83D\uDD0D", "Find and replace in the open file."],
-    ["+", "New file. Pick a name like main.py, notes.sql or page.html."],
+    ["+", "New file. Pick its language from the list and give it a name."],
+    ["Python \u25BE", "The language of the open file. Pick another to change it (hello.py becomes hello.js)."],
     ["\u2699", "Settings and tools: text size, light or dark, Python packages, console, backup."],
     [">_", "Shows or hides the output. Type input for a running program in the box at the bottom."]
   ];
@@ -1568,7 +1638,7 @@
     clearOutput();
     $("out-title").textContent = "Welcome";
     setStatus("");
-    $("out-body").appendChild(el("div", "note", "PocketCode Lite in six buttons. Close this with \u2715; Help is under \u2699 any time."));
+    $("out-body").appendChild(el("div", "note", "Close this with \u2715. Help is under \u2699 any time."));
     HELP.forEach(function (line) {
       var row = el("div", "help-row");
       row.appendChild(el("span", "help-key", line[0]));
@@ -1769,6 +1839,7 @@
     }).then(function () { if (!saved.welcomed) { showWelcome(); remember(); } });
   }).catch(fail).then(function () {
     renderTabs();
+    showLanguage();
     fit();
     return get("/api/procs").then(function (answer) {
       var last = answer.running[answer.running.length - 1];

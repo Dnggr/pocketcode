@@ -14,7 +14,7 @@
   <header id="bar">
     <button id="btn-files" class="icon" aria-label="Files"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/></svg></button>
     <button id="btn-find" class="icon" aria-label="Find"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6"/><path d="M15 15l5 5"/></svg></button>
-    <div id="title"></div>
+    <div id="title"><select id="lang" aria-label="Language of this file"></select></div>
     <button id="btn-output" class="icon" aria-label="Output">&gt;_</button>
     <button id="btn-run" class="icon run" aria-label="Run"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9.5"/><path class="fill" d="M10 8.2v7.6l6-3.8z"/></svg></button>
     <button id="btn-new" class="icon" aria-label="New file"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5M12 11v6M9 14h6"/></svg></button>
@@ -27,6 +27,7 @@
       <span id="find-count"></span>
       <button id="find-prev" class="small" aria-label="Previous">&#9650;</button>
       <button id="find-next" class="small" aria-label="Next">&#9660;</button>
+      <button id="find-all" class="small" title="Search every file in your projects">All files</button>
       <button id="find-close" class="small" aria-label="Close">&#10005;</button>
     </div>
     <div class="find-row">
@@ -49,7 +50,7 @@
       <span id="out-title">Output</span>
       <span id="out-status"></span>
       <button id="out-stop" class="small danger" hidden>Stop</button>
-      <button id="out-clear" class="small">Clear</button>
+      <button id="out-copy" class="small">Copy</button>
       <button id="out-size" class="small" aria-label="Bigger">&#8597;</button>
       <button id="out-close" class="small" aria-label="Close">&#10005;</button>
     </div>
@@ -116,10 +117,6 @@
       <span class="set-label">Theme</span>
       <div class="seg set-seg"><button id="theme-dark">Dark</button><button id="theme-light">Light</button></div>
     </div>
-    <div class="set-row">
-      <span class="set-label">Wrap long lines</span>
-      <button id="wrap-toggle" class="switch" role="switch" aria-label="Wrap long lines"><span></span></button>
-    </div>
     <div class="set-group">Tools</div>
     <div id="tool-list"></div>
   </div>
@@ -145,6 +142,7 @@
 <div id="dialog" hidden>
   <form id="dialog-box">
     <div id="dialog-title"></div>
+    <select id="dialog-select" hidden></select>
     <input id="dialog-input" type="text" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false">
     <div class="dialog-buttons">
       <button type="button" id="dialog-cancel" class="small">Cancel</button>

@@ -1283,7 +1283,7 @@ class Handler(BaseHTTPRequestHandler):
             pocketcode = which("pocketcode")
             if not pocketcode:
                 raise ApiError("The full IDE is not installed.")
-            return {"id": start_proc([pocketcode, "start"], ROOT, "pocketcode start")}
+            return {"id": start_proc([pocketcode, "ide"], ROOT, "pocketcode ide")}
         raise ApiError("Not found.", 404)
 
 

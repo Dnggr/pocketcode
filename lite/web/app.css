@@ -264,3 +264,14 @@ html.light .tool, html.light .set-row { border-color: var(--line); }
 #title { flex: 1; min-width: 0; }
 .sql-ok { cursor: pointer; padding: 6px 0; }
 .sql-list { padding: 0 0 8px 10px; border-left: 2px solid var(--line); margin-bottom: 8px; }
+
+/* language dropdown in the top bar */
+#title { display: flex; align-items: center; padding: 0 2px; }
+#lang { max-width: 112px; height: 38px; padding: 0 26px 0 10px; border-radius: 10px; border: 1px solid var(--line); background: var(--raised);
+  color: var(--text); font: inherit; font-size: 15px; font-weight: 600; -webkit-appearance: none; appearance: none;
+  background-image: linear-gradient(45deg, transparent 50%, var(--accent) 50%), linear-gradient(135deg, var(--accent) 50%, transparent 50%);
+  background-position: right 13px top 16px, right 8px top 16px; background-size: 5px 5px; background-repeat: no-repeat; }
+#bar .icon { width: 44px; }
+#btn-output { width: 36px !important; }
+#dialog-select { height: 46px; border-radius: 10px; border: 1px solid var(--line); background: var(--bg); color: var(--text); font: inherit; padding: 0 10px; }
+#find-all { padding: 0 8px; }
