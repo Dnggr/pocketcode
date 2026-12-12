@@ -50,8 +50,8 @@ input:focus { border-color: var(--accent); }
 
 /* editor */
 #editor-wrap { flex: 1; min-height: 0; position: relative; }
-#editor { position: absolute; inset: 0; }
-#empty { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center;
+#editor { position: absolute; top: 0; right: 0; bottom: 0; left: 0; }
+#empty { position: absolute; top: 0; right: 0; bottom: 0; left: 0; display: flex; flex-direction: column; align-items: center; justify-content: center;
   gap: 4px; color: var(--dim); text-align: center; padding: 20px; z-index: 2; background: var(--bg); }
 #empty .big { font-size: 18px; color: var(--text); margin: 0 0 4px; }
 #empty p { margin: 0 0 10px; }
@@ -124,10 +124,10 @@ table.grid td.num { text-align: right; color: #c3a6ff; }
 .key.wide { color: var(--accent); }
 
 /* sheets */
-#shade { position: fixed; inset: 0; background: #000a; z-index: 40; }
+#shade { position: fixed; top: 0; right: 0; bottom: 0; left: 0; background: #000a; z-index: 40; }
 #drawer { position: fixed; left: 0; top: 0; bottom: 0; width: min(86vw, 340px); background: var(--panel); z-index: 50; display: flex;
   flex-direction: column; box-shadow: 6px 0 24px #0008; }
-#packages { position: fixed; inset: 0; background: var(--bg); z-index: 50; display: flex; flex-direction: column; }
+#packages { position: fixed; top: 0; right: 0; bottom: 0; left: 0; background: var(--bg); z-index: 50; display: flex; flex-direction: column; }
 .sheet-bar { display: flex; align-items: center; height: 50px; padding: 0 6px; border-bottom: 1px solid var(--line); flex: none; background: var(--panel); }
 #dir-path, .sheet-title { flex: 1; min-width: 0; padding: 0 8px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; direction: rtl; text-align: left; }
 .sheet-title { direction: ltr; }
@@ -161,7 +161,7 @@ table.grid td.num { text-align: right; color: #c3a6ff; }
 .pkg .have { color: var(--accent); font-size: 13px; flex: none; padding-right: 6px; }
 .group-title { color: var(--dim); font-size: 12px; text-transform: uppercase; letter-spacing: 0.06em; padding: 14px 14px 4px; }
 
-#dialog { position: fixed; inset: 0; z-index: 70; background: #000a; display: flex; align-items: flex-start; justify-content: center; padding: 18vh 20px 0; }
+#dialog { position: fixed; top: 0; right: 0; bottom: 0; left: 0; z-index: 70; background: #000a; display: flex; align-items: flex-start; justify-content: center; padding: 18vh 20px 0; }
 #dialog-box { width: 100%; max-width: 380px; background: var(--raised); border-radius: 14px; padding: 16px; display: flex; flex-direction: column; gap: 12px;
   box-shadow: 0 12px 40px #000c; }
 #dialog-title { font-weight: 600; white-space: pre-wrap; }
