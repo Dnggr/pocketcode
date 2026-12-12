@@ -321,6 +321,12 @@ Both installers are safe to run again. They back up `settings.json` before repla
 
 **My web page does not update in the browser.** It reloads by itself about a second after you stop typing (the editor saves first). If the tab was opened before you updated PocketCode, reload it once by hand.
 
+**The output says "waiting for PocketCode…".** The page lost contact with Termux, usually because Android paused it. Your program is still running. Open Termux once (or run `pocketcode lite` there) and the output continues by itself. To stop Android pausing Termux, pull down the notification bar and tap **Acquire wakelock** on the Termux notification.
+
+**"[… characters of output skipped …]" appears.** The program printed faster than a phone can show. The newest output is kept; write to a file if you need all of it.
+
+**End does nothing in the Python console.** Type `exit()` and tap Send, or tap Stop.
+
 **My program waits forever for input.** Type the input in the box under the output and tap **Send**. If the program reads until the end of input (for example `sys.stdin.read()`), tap **End** after the last line.
 
 **"Could not save" appears.** The editor keeps your text and tries again every few seconds. If Termux was closed, open it and run `pocketcode lite`; the save then goes through. Closing a tab that is not saved asks first.

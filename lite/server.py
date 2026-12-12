@@ -13,11 +13,14 @@ this address on the device can run code as you. Requests from web pages on other
 
 import argparse
 import codecs
+import html
 import json
 import math
 import mimetypes
 import os
 import re
+import select
+import shlex
 import shutil
 import signal
 import sqlite3
@@ -86,6 +89,8 @@ class Proc:
         self.cond = threading.Condition()
         self.started = time.time()
         self.master = None
+        self.io_lock = threading.Lock()
+        self.drained = threading.Event()
         full_env = dict(os.environ)
         full_env.update({"PYTHONUNBUFFERED": "1", "PYTHONIOENCODING": "utf-8", "FORCE_COLOR": "0", "NO_COLOR": "1",
                          "TERM": "dumb", "PYTHON_BASIC_REPL": "1", "PYTHON_COLORS": "0"})
@@ -124,6 +129,7 @@ class Proc:
             if slave is not None:
                 os.close(slave)
         threading.Thread(target=self._pump, daemon=True).start()
+        threading.Thread(target=self._wait, daemon=True).start()
 
     def _append(self, text):
         with self.cond:
@@ -135,12 +141,18 @@ class Proc:
             self.cond.notify_all()
 
     def _pump(self):
+        """Copy the program's output into the buffer until it ends."""
         fd = self.master if self.master is not None else self.popen.stdout.fileno()
         decoder = codecs.getincrementaldecoder("utf-8")("replace")
         while True:
             try:
+                ready = select.select([fd], [], [], 0.5)[0]
+                if not ready:
+                    if self.done:   # the program is gone, something it started still holds the terminal
+                        break
+                    continue
                 data = os.read(fd, 65536)
-            except OSError:   # a terminal reports the program's exit this way
+            except (OSError, ValueError):   # a terminal reports the program's exit this way
                 data = b""
             if not data:
                 break
@@ -150,16 +162,27 @@ class Proc:
         tail = decoder.decode(b"", final=True)
         if tail:
             self._append(tail)
+        self.drained.set()
+        with self.io_lock:   # after this nothing may write to the terminal: its number gets reused
+            master, self.master = self.master, None
+            self.closed = True
+            if master is not None:
+                try:
+                    os.close(master)
+                except OSError:
+                    pass
+
+    closed = False
+
+    def _wait(self):
+        """The run is over when the program itself exits, even if a background child it
+        started (sleep 100 &, a server that detaches) still holds the output open."""
         code = self.popen.wait()
+        self.drained.wait(1.0)
         with self.cond:
             self.code = code
             self.done = True
             self.cond.notify_all()
-        if self.master is not None:
-            try:
-                os.close(self.master)
-            except OSError:
-                pass
 
     def read(self, start, wait):
         """Output from character position `start` on. Waits up to `wait` seconds for news."""
@@ -180,24 +203,30 @@ class Proc:
             }
 
     def write(self, text):
-        try:
-            if self.master is not None:
-                os.write(self.master, text.encode("utf-8"))
-            else:
-                self.popen.stdin.write(text.encode("utf-8"))
-                self.popen.stdin.flush()
-        except (OSError, ValueError):
-            pass
+        with self.io_lock:
+            if self.closed or self.done:
+                return
+            try:
+                if self.master is not None:
+                    os.write(self.master, text.encode("utf-8"))
+                else:
+                    self.popen.stdin.write(text.encode("utf-8"))
+                    self.popen.stdin.flush()
+            except (OSError, ValueError):
+                pass
 
     def end_input(self):
         """Tell the program there is no more input (Ctrl+D)."""
-        try:
-            if self.master is not None:
-                os.write(self.master, b"\x04")
-            else:
-                self.popen.stdin.close()
-        except (OSError, ValueError):
-            pass
+        with self.io_lock:
+            if self.closed or self.done:
+                return
+            try:
+                if self.master is not None:
+                    os.write(self.master, b"\x04")
+                else:
+                    self.popen.stdin.close()
+            except (OSError, ValueError):
+                pass
 
     def kill(self):
         if self.done:
@@ -263,29 +292,40 @@ def which(*names):
     return None
 
 
-def runner_for(full):
+COMPILE_AND_RUN = 'if "$0" "$1" -o ./.a.out -lm; then shift; ./.a.out "$@"; code=$?; else code=$?; fi; rm -f ./.a.out; exit $code'
+
+
+def split_args(text):
+    try:
+        return shlex.split(text)
+    except ValueError:
+        raise ApiError("The arguments have a quote that is never closed.")
+
+
+def runner_for(full, args=()):
     """Command line that runs a file, or an ApiError that says what to install."""
+    args = list(args)
     ext = os.path.splitext(full)[1].lower()
     name = os.path.basename(full)
     if ext == ".py":
-        return [sys.executable, "-u", "./" + name]
+        return [sys.executable, "-u", "./" + name] + args
     if ext in (".js", ".mjs", ".cjs"):
         node = which("node", "nodejs")
         if not node:
             raise ApiError("Node.js is not installed. " + ("In Termux run: pkg install nodejs-lts" if IS_TERMUX else "Install Node.js first."))
-        return [node, "./" + name]
+        return [node, "./" + name] + args
     if ext in (".sh", ".bash"):
-        return [which("bash", "sh") or "sh", "./" + name]
+        return [which("bash", "sh") or "sh", "./" + name] + args
     if ext == ".c":
         compiler = which("clang", "gcc", "cc")
         if not compiler:
             raise ApiError("No C compiler. " + ("In Termux run: pkg install clang" if IS_TERMUX else "Install gcc or clang first."))
-        return ["sh", "-c", '"$0" "$1" -o ./.a.out && ./.a.out; code=$?; rm -f ./.a.out; exit $code', compiler, "./" + name]
+        return ["sh", "-c", COMPILE_AND_RUN, compiler, "./" + name] + args
     if ext in (".cpp", ".cc", ".cxx"):
         compiler = which("clang++", "g++", "c++")
         if not compiler:
             raise ApiError("No C++ compiler. " + ("In Termux run: pkg install clang" if IS_TERMUX else "Install g++ or clang first."))
-        return ["sh", "-c", '"$0" "$1" -o ./.a.out && ./.a.out; code=$?; rm -f ./.a.out; exit $code', compiler, "./" + name]
+        return ["sh", "-c", COMPILE_AND_RUN, compiler, "./" + name] + args
     raise ApiError("PocketCode Lite cannot run %s files. It runs .py, .js, .sh, .c, .cpp, .sql and opens .html in the browser." % (ext or "these"))
 
 
@@ -624,7 +664,7 @@ def list_dir(relative):
         raise ApiError("No such folder.", 404)
     entries = []
     for name in os.listdir(full):
-        if name in SKIP_NAMES or name == ".a.out":
+        if name in SKIP_NAMES or is_scratch(name):
             continue
         path = os.path.join(full, name)
         is_dir = os.path.isdir(path)
@@ -637,12 +677,20 @@ def list_dir(relative):
     return {"path": "" if full == ROOT else rel(full), "entries": entries}
 
 
-def project_files(top):
-    """Every file under a folder, skipping caches, hidden folders and links to folders."""
+def is_scratch(name):
+    return name == ".a.out" or (name.startswith(".pocketcode-") and name.endswith(".tmp"))
+
+
+def project_files(top, everything=False):
+    """Every file under a folder. Search skips caches and hidden folders; a backup
+    (everything=True) keeps hidden folders such as .git and also yields empty folders."""
+    skip = {"__pycache__", "node_modules"} if everything else SKIP_NAMES
     for folder, names, files in os.walk(top):
-        names[:] = sorted(n for n in names if n not in SKIP_NAMES and not n.startswith("."))
+        names[:] = sorted(n for n in names if n not in skip and (everything or not n.startswith(".")))
+        if everything and not names and not files and folder != top:
+            yield folder
         for name in sorted(files):
-            if name != ".a.out":
+            if not is_scratch(name):
                 yield os.path.join(folder, name)
 
 
@@ -654,13 +702,15 @@ def search(needle):
     needle = needle.strip().lower()
     if not needle:
         raise ApiError("Type something to search for.")
-    hits, more, started = [], False, time.time()
+    hits, names, more, started = [], [], False, time.time()
     for full in project_files(ROOT):
+        if needle in rel(full).lower() and len(names) < 30:
+            names.append(rel(full))
         if more or time.time() - started > 8:
             more = True
             break
         try:
-            if os.path.getsize(full) > MAX_FILE or not is_inside(full):
+            if not os.path.isfile(full) or os.path.getsize(full) > MAX_FILE or not is_inside(full):
                 continue
             with open(full, "rb") as handle:
                 data = handle.read()
@@ -671,13 +721,13 @@ def search(needle):
             continue
         if needle not in text.lower():
             continue
-        for number, line in enumerate(text.splitlines(), 1):
+        for number, line in enumerate(text.split("\n"), 1):   # the same lines as the editor shows
             if needle in line.lower():
                 if len(hits) >= MAX_HITS:
                     more = True
                     break
                 hits.append({"path": rel(full), "line": number, "text": line.strip()[:160]})
-    return {"hits": hits, "more": more}
+    return {"hits": hits, "files": names, "more": more}
 
 
 MAX_ZIP = 200 * 1024 * 1024
@@ -691,14 +741,23 @@ def make_zip(relative):
     out = tempfile.TemporaryFile()
     total = 0
     try:
-        with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as archive:
-            for full in project_files(top):
+        with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED, strict_timestamps=False) as archive:
+            for full in project_files(top, everything=True):
+                # A name that is not valid UTF-8 is stored with "?" marks instead of failing.
+                inside = os.fsencode(os.path.relpath(full, top)).decode("utf-8", "replace")
+                if os.path.isdir(full):
+                    if not os.path.islink(full):
+                        archive.writestr(inside + "/", b"")
+                    continue
                 if not os.path.isfile(full) or not is_inside(full):
                     continue
-                total += os.path.getsize(full)
-                if total > MAX_ZIP:
-                    raise ApiError("This folder is larger than 200 MB. Download its subfolders one at a time.")
-                archive.write(full, os.path.relpath(full, top))
+                try:
+                    total += os.path.getsize(full)
+                    if total > MAX_ZIP:
+                        raise ApiError("This folder is larger than 200 MB. Download its subfolders one at a time.")
+                    archive.write(full, inside)
+                except OSError:
+                    continue   # unreadable: leave it out, keep the rest
     except BaseException:
         out.close()
         raise
@@ -729,7 +788,8 @@ def read_file(relative):
         # Editing would silently damage every character that is not UTF-8.
         raise ApiError("That file is not UTF-8 text, so it cannot be edited here without damaging it.")
     crlf = "\r\n" in text
-    return {"path": rel(full), "text": text.replace("\r\n", "\n") if crlf else text, "crlf": crlf}
+    # The editor counts a lone "\r" as a line break too, so give it the text it would make of it.
+    return {"path": rel(full), "text": text.replace("\r\n", "\n").replace("\r", "\n"), "crlf": crlf}
 
 
 WRITE_LOCK = threading.Lock()
@@ -756,7 +816,10 @@ def write_file(relative, text, crlf=False):
             try:
                 shutil.copymode(full, temporary)   # an executable script stays executable
             except OSError:
-                os.chmod(temporary, 0o644)
+                try:
+                    os.chmod(temporary, 0o644)
+                except OSError:
+                    pass   # shared phone storage has no file modes
             os.replace(temporary, full)
         except BaseException:
             try:
@@ -900,6 +963,17 @@ class Handler(BaseHTTPRequestHandler):
             body += RELOAD_SNIPPET
         self.send_bytes(200, body, kind)
 
+    def send_problem(self, path, message, status):
+        """Downloads are opened as a page, so their errors must be a page with a way back."""
+        if path.startswith(("/zip", "/download/")):
+            page = ("<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>"
+                    "<body style='font-family:sans-serif;background:#11161c;color:#dfe7ef;padding:24px'>"
+                    "<h3>Could not download</h3><p>%s</p><p><a style='color:#35c9a5' href='/'>Back to the editor</a></p>"
+                    % html.escape(message))
+            self.send_bytes(status, page.encode("utf-8"), "text/html; charset=utf-8")
+        else:
+            self.send_json({"error": message}, status)
+
     def send_zip(self, relative):
         handle, size, name = make_zip(relative)
         try:
@@ -970,11 +1044,11 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 self.send_bytes(404, b"Not found", "text/plain; charset=utf-8")
         except ApiError as error:
-            self.send_json({"error": str(error)}, error.status)
+            self.send_problem(path, str(error), error.status)
         except (BrokenPipeError, ConnectionResetError):
             pass
         except Exception as error:  # never take the server down for one request
-            self.send_json({"error": "Internal error: %s" % error}, 500)
+            self.send_problem(path, "Internal error: %s" % error, 500)
 
     def do_POST(self):
         try:
@@ -1044,7 +1118,7 @@ class Handler(BaseHTTPRequestHandler):
             if ext == ".sql":
                 with open(full, encoding="utf-8", errors="replace") as handle:
                     return {"sql": run_sql(full, handle.read())}
-            return {"id": start_proc(runner_for(full), os.path.dirname(full), os.path.basename(full), terminal=True)}
+            return {"id": start_proc(runner_for(full, split_args(str(data.get("args", "")))), os.path.dirname(full), os.path.basename(full), terminal=True)}
         if path == "/api/stdin":
             proc = get_proc(data.get("id", ""))
             if data.get("eof"):

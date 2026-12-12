@@ -8,19 +8,29 @@
 
   // ------------------------------------------------------------------ server calls
 
+  var keepBytes = 0;
   function api(method, path, body, keep) {
+    var kept = 0;
     var options = { method: method, headers: { "X-PocketCode": "1" } };
     if (body !== undefined) {
       options.headers["Content-Type"] = "application/json";
       options.body = JSON.stringify(body);
-      if (keep && options.body.length < 60000) { options.keepalive = true; }   // may finish after the page is hidden
+      // "keepalive" lets a save finish after the page is hidden; browsers allow 64 KB of it at a time.
+      var bytes = new Blob([options.body]).size;
+      if (keep && keepBytes + bytes < 60000) { options.keepalive = true; keepBytes += bytes; kept = bytes; }
     }
     return fetch(path, options).then(function (response) {
+      keepBytes -= kept;
       return response.json().catch(function () { return { error: "Bad answer from the server." }; }).then(function (data) {
         if (!response.ok || data.error) { throw new Error(data.error || "Request failed (" + response.status + ")"); }
         return data;
       });
-    }, function () { throw new Error("PocketCode is not answering. In Termux run: pocketcode lite"); });
+    }, function () {
+      keepBytes -= kept;
+      var error = new Error("PocketCode is not answering. In Termux run: pocketcode lite");
+      error.offline = true;
+      throw error;
+    });
   }
   var get = function (path) { return api("GET", path); };
   var post = function (path, body) { return api("POST", path, body || {}); };
@@ -55,6 +65,7 @@
       $("dialog-input").value = initial || "";
       $("dialog-ok").textContent = okLabel || "OK";
       $("dialog").hidden = false;
+      if (dialogDone) { dialogDone(null); }   // a second question replaces the first, which counts as cancelled
       dialogDone = resolve;
       if (withInput) {
         $("dialog-input").focus();
@@ -94,6 +105,8 @@
         dir: dir,
         fontSize: fontSize,
         wrap: cm.getOption("lineWrapping"),
+        light: light,
+        args: runArgs,
         command: lastCommand
       }));
     } catch (e) { /* storage full or blocked: not important */ }
@@ -112,6 +125,13 @@
   function join(folder, name) { return folder ? folder + "/" + name : name; }
 
   var fontSize = saved.fontSize || 14;
+  var light = !!saved.light, runArgs = saved.args || {};
+  function applyTheme() {
+    document.documentElement.classList.toggle("light", light);
+    var meta = document.querySelector('meta[name="theme-color"]');
+    if (meta) { meta.content = light ? "#ffffff" : "#11161c"; }
+  }
+  applyTheme();
   var cm = CodeMirror($("editor"), {
     theme: "pocket",
     lineNumbers: true,
@@ -280,6 +300,7 @@
   function saveNow(tab, keep) {
     if (!tab) { return Promise.resolve(true); }
     clearTimeout(tab.timer);
+    if (tab.gone) { return Promise.resolve(true); }   // its file is being deleted
     tab.chain = (tab.chain || Promise.resolve()).then(function () {
       var text = tab.doc.getValue();
       if (text === tab.saved) { return true; }
@@ -461,7 +482,7 @@
     $("output").hidden = !show;
     setTimeout(function () { cm.refresh(); }, 0);
   }
-  function clearOutput() { $("out-body").textContent = ""; outPre = null; outTail = null; outSize = 0; }
+  function clearOutput() { $("out-body").textContent = ""; outPre = null; outTail = null; outSize = 0; preSize = 0; }
   function setStatus(text, kind) { $("out-status").textContent = text; $("out-status").className = kind || ""; }
   function appendText(text, className) {
     var body = $("out-body");
@@ -472,6 +493,7 @@
       body.appendChild(note);
       outPre = null;
       outTail = null;
+      preSize = 0;
     } else {
       if (!outPre) {
         outPre = el("pre", "");
@@ -480,15 +502,25 @@
         body.appendChild(outPre);
       }
       // outTail is the unfinished last line: "\r" starts it over (progress bars).
+      if (text.length > 200000) { text = text.slice(-200000); }
       var lines = text.split("\n"), tail = outTail.data, finished = "";
       lines.forEach(function (piece, index) {
+        piece = piece.replace(/\r+$/, "");   // only at the very end of a run: keep that last line
         var back = piece.lastIndexOf("\r");
         tail = back >= 0 ? piece.slice(back + 1) : (index ? piece : tail + piece);
         if (index < lines.length - 1) { finished += tail + "\n"; tail = ""; }
       });
+      if (tail.length > 20000) { finished += tail; tail = ""; }   // endless output without line ends
       if (finished) { outPre.insertBefore(document.createTextNode(finished), outTail); }
       outTail.data = tail;
-      if (!tail && outPre.childNodes.length > 400) { outPre = null; outTail = null; }   // new block now and then, so old ones can be dropped
+      preSize += finished.length;
+      if (preSize > 30000) {   // a new block now and then, so old ones can be dropped
+        outPre.removeChild(outTail);
+        outPre = el("pre", "");
+        outPre.appendChild(outTail);
+        body.appendChild(outPre);
+        preSize = 0;
+      }
     }
     outSize += text.length;
     while (outSize > 300000 && body.firstChild && body.firstChild !== body.lastChild) {   // keep a slow phone responsive
@@ -497,7 +529,7 @@
     }
     if (stick) { body.scrollTop = body.scrollHeight; }
   }
-  var outTail = null;
+  var outTail = null, preSize = 0;
   var outSize = 0;
   // Remove terminal colour codes. Carriage returns are applied by appendText.
   function clean(text) {
@@ -515,7 +547,23 @@
     $("btn-run").textContent = state ? "■" : "▶";
     $("btn-output").classList.toggle("live", !!state);
     $("out-stop").hidden = !state;
+    keepAwake(!!state);
     $("out-input").hidden = !state;
+  }
+
+  // A long run should not stop because the screen went dark. Not every browser has this.
+  var wakeLock = null;
+  function keepAwake(on) {
+    try {
+      if (on && !wakeLock && navigator.wakeLock) {
+        navigator.wakeLock.request("screen").then(function (lock) {
+          if (running) { wakeLock = lock; } else { lock.release(); }
+        }, function () { /* refused: nothing to do */ });
+      } else if (!on && wakeLock) {
+        wakeLock.release();
+        wakeLock = null;
+      }
+    } catch (error) { wakeLock = null; }
   }
 
   function follow(id, title, whenDone) {
@@ -528,6 +576,9 @@
     (function poll() {
       get("/api/proc?id=" + q(id) + "&from=" + state.next).then(function (part) {
         if (running !== state) { return; }
+        var skipped = part.next - part.text.length - state.next;
+        if (skipped > 0) { appendText("\n[… " + skipped + " characters of output skipped …]\n", "note"); }
+        if (state.misses) { setStatus("running…"); }
         state.next = part.next;
         state.misses = 0;
         var pieces = part.done ? [state.carry + part.text, ""] : cutPartial(state.carry + part.text);
@@ -539,14 +590,22 @@
           offerMissingModule();
           refreshTabs();
           var ok = part.code === 0;
+          if (part.seconds >= 10 && navigator.vibrate) { try { navigator.vibrate(ok ? 60 : [60, 80, 60]); } catch (error) { /* not allowed */ } }
           setStatus(ok ? "finished in " + part.seconds + " s" : (part.code < 0 ? "stopped" : "exit code " + part.code) + " · " + part.seconds + " s", ok ? "ok" : "bad");
           if (whenDone) { whenDone(part.code); }
+        } else if (part.text.length > 50000) {
+          setTimeout(poll, 300);   // a flood of output: leave the page time to react to Stop
         } else {
           poll();
         }
       }).catch(function (error) {
         if (running !== state) { return; }
-        if (++state.misses <= 4) { setTimeout(poll, 1200); return; }   // a hiccup is not the end of the program
+        if (error.offline) {
+          // The program is still running in Termux: keep asking, however long the pause was.
+          if (++state.misses === 4) { setStatus("waiting for PocketCode…", "bad"); }
+          setTimeout(poll, state.misses < 4 ? 1200 : 3000);
+          return;
+        }
         setRunning(null); setStatus("lost contact", "bad"); fail(error);
       });
     })();
@@ -693,7 +752,7 @@
     // Queued behind any save of this file that is still on its way.
     tab.chain = (tab.chain || Promise.resolve()).then(function () {
       text = tab.doc.getValue();
-      return post("/api/run", { path: tab.path, text: text, crlf: tab.crlf });
+      return post("/api/run", { path: tab.path, text: text, crlf: tab.crlf, args: runArgs[tab.path] || "" });
     }).then(function (answer) {
       starting = false;
       tab.saved = text;
@@ -707,9 +766,25 @@
       } else if (answer.sql) {
         renderSql(answer.sql);
       } else {
-        follow(answer.id, baseName(tab.path));
+        follow(answer.id, baseName(tab.path) + (runArgs[tab.path] ? " " + runArgs[tab.path] : ""));
       }
-    }).catch(function (error) { starting = false; fail(error); });
+    }).catch(function (error) {
+      starting = false;
+      fail(error);
+      saveNow(tab);   // the run did not happen, the edit must still reach the disk
+    });
+  }
+  // The arguments stay with the file until they are changed or emptied.
+  function runWithArguments() {
+    if (!active) { toast("Open a file first."); return; }
+    if (running || starting) { toast("Stop the running program first."); return; }
+    var path = active.path;
+    ask("Arguments for " + baseName(path) + "\n(empty for none)", runArgs[path] || "").then(function (value) {
+      if (value === null || !active || active.path !== path) { return; }
+      if (value.trim()) { runArgs[path] = value.trim(); } else { delete runArgs[path]; }
+      remember();
+      run();
+    });
   }
   var starting = false;
 
@@ -837,7 +912,7 @@
       ["Rename", function () {
         ask("Rename to", entry.name).then(function (name) {
           if (!name || name === entry.name) { return; }
-          var wait = tabs.filter(function (t) { return t.path === path; }).map(saveNow);
+          var wait = tabs.filter(function (t) { return t.path === path || t.path.lastIndexOf(path + "/", 0) === 0; }).map(function (t) { return saveNow(t); });
           Promise.all(wait).then(function (saved) {
             if (saved.indexOf(false) >= 0) { throw new Error("Could not save the file, so it was not renamed."); }
             return post("/api/rename", { from: path, to: join(parentOf(path), name) });
@@ -847,7 +922,15 @@
       ["Delete", function () {
         confirmBox("Delete " + entry.name + (entry.dir ? " and everything in it?" : "?") + "\nThis cannot be undone.", "Delete").then(function (yes) {
           if (!yes) { return; }
-          post("/api/delete", { path: path }).then(function () { forget(path); return loadDir(dir); }).catch(fail);
+          // Let a save that is on its way finish first, or it would bring the file back.
+          var inside = tabs.filter(function (t) { return t.path === path || t.path.lastIndexOf(path + "/", 0) === 0; });
+          inside.forEach(function (t) { clearTimeout(t.timer); t.gone = true; });
+          Promise.all(inside.map(function (t) { return t.chain; })).then(function () {
+            return post("/api/delete", { path: path });
+          }).then(function () { forget(path); return loadDir(dir); }).catch(function (error) {
+            inside.forEach(function (t) { t.gone = false; });
+            fail(error);
+          });
         });
       }, "danger-text"]
     ];
@@ -931,12 +1014,14 @@
       null,
       ["Python console", function () { startConsole("python"); }],
       ["Run a command", runCommand],
+      ["Run with arguments…", runWithArguments],
       ["Format file", formatFile],
       ["Copy output", function () { copyText($("out-body").innerText); }],
       ["Back up all files (zip)", function () { location.href = "/zip/"; }],
       null,
       ["Text bigger", function () { fontSize = Math.min(24, fontSize + 1); applyFontSize(); remember(); }],
       ["Text smaller", function () { fontSize = Math.max(10, fontSize - 1); applyFontSize(); remember(); }],
+      ["Theme: " + (light ? "light" : "dark"), function () { light = !light; applyTheme(); remember(); cm.refresh(); }],
       ["Wrap long lines: " + (cm.getOption("lineWrapping") ? "on" : "off"), function () { cm.setOption("lineWrapping", !cm.getOption("lineWrapping")); remember(); }]
     ];
     items.push(null, ["Help", showHelp]);
@@ -945,11 +1030,11 @@
   });
 
   // ---- find and replace bar
-  function matches(needle) {
+  function matches(needle, most) {
     var found = [], hit;
     if (!needle) { return found; }
     var finder = new RegExp(needle.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "gi"), text = cm.getValue();
-    while ((hit = finder.exec(text)) && found.length < 5000) { found.push(hit.index); }
+    while ((hit = finder.exec(text)) && found.length < (most || 5000)) { found.push(hit.index); }
     return found;
   }
   function findStep(direction) {
@@ -988,7 +1073,7 @@
     findStep(1);
   }
   function replaceEvery() {
-    var needle = $("find-text").value, found = matches(needle), value = $("replace-text").value;
+    var needle = $("find-text").value, found = matches(needle, 1e7), value = $("replace-text").value;
     if (!found.length) { return; }
     cm.operation(function () {
       for (var i = found.length - 1; i >= 0; i--) {
@@ -1089,15 +1174,23 @@
     ask("Search in all files", start).then(function (text) {
       if (!text || !text.trim()) { return; }
       lastSearch = text;
-      if (running) { toast("Stop the running program first."); return; }
+      if (running || starting) { toast("Stop the running program first."); return; }
       Promise.all(tabs.map(function (tab) { return saveNow(tab); })).then(function () {
         return get("/api/search?q=" + q(text));
       }).then(function (answer) {
         clearOutput();
         showOutput(true);
         $("out-title").textContent = "Search";
-        var count = answer.hits.length;
-        setStatus(count ? count + (answer.more ? "+" : "") + (count === 1 ? " line" : " lines") : "nothing found", count ? "ok" : "bad");
+        var count = answer.hits.length, names = answer.files || [];
+        if (names.length) { $("out-body").appendChild(el("div", "note", "Files with this in their name")); }
+        names.forEach(function (name) {
+          var row = el("div", "hit");
+          row.appendChild(el("span", "link", name));
+          row.addEventListener("click", function () { openFile(name); });
+          $("out-body").appendChild(row);
+        });
+        if (names.length && count) { $("out-body").appendChild(el("div", "note", "Lines")); }
+        setStatus(count || names.length ? (count ? count + (answer.more ? "+" : "") + (count === 1 ? " line" : " lines") : names.length + (names.length === 1 ? " file" : " files")) : "nothing found", count || names.length ? "ok" : "bad");
         var body = $("out-body");
         answer.hits.forEach(function (hit) {
           var row = el("div", "hit");
@@ -1108,7 +1201,7 @@
           body.appendChild(row);
         });
         if (answer.more) { body.appendChild(el("div", "note", "More matches exist. Search for something more specific to see them.")); }
-        if (!count) { body.appendChild(el("div", "note", "No file contains \u201c" + text + "\u201d.")); }
+        if (!count && !names.length) { body.appendChild(el("div", "note", "No file contains \u201c" + text + "\u201d.")); }
       }).catch(fail);
     });
   }
@@ -1158,7 +1251,7 @@
   var lastCommand = saved.command || "";
   function workDir() { return active ? parentOf(active.path) : dir; }
   function startConsole(kind, command) {
-    if (running) { toast("Stop the current run first."); return; }
+    if (running || starting) { toast("Stop the current run first."); return; }
     runDir = workDir();
     post("/api/console", { kind: kind, command: command || "", dir: runDir }).then(function (answer) {
       follow(answer.id, kind === "python" ? "Python console" : command);
@@ -1175,7 +1268,7 @@
   }
 
   function openFullIde() {
-    if (running) { toast("Stop the running program first."); return; }
+    if (running || starting) { toast("Stop the running program first."); return; }
     confirmBox("Open the full IDE?\nIt needs about 1 GB of memory and takes a while to start. Use the Back button to return here.", "Open").then(function (yes) {
       if (!yes) { return; }
       post("/api/full-ide").then(function (answer) {
@@ -1262,7 +1355,7 @@
     loadInstalled();
   }
   function pip(action, name) {
-    if (running) { toast("Wait for the current run to finish, or stop it."); return; }
+    if (running || starting) { toast("Wait for the current run to finish, or stop it."); return; }
     post("/api/pip", { action: action, name: name }).then(function (answer) {
       $("packages").hidden = true;
       follow(answer.id, (action === "install" ? "Installing " : "Removing ") + name, function (code) {
