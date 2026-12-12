@@ -82,6 +82,20 @@ PocketCode Lite has: tabs, syntax colours, autocomplete, a key row above the key
 - **New files start with a small runnable example** for `.py`, `.js`, `.sql`, `.html`, `.c`, `.cpp` and `.sh`.
 - **⚙ → Open the full IDE** starts code-server and switches to it. In the app, Back returns to PocketCode Lite.
 
+### What the installer puts on the phone, per language
+
+| Language in the dropdown | Installed | Libraries included | Add more |
+|---|---|---|---|
+| Python | `python`, `pip` | Full standard library (sqlite3, json, csv, math, random, datetime, re, urllib...) plus `redis`, `tinydb`, `pymongo` | ⚙ → Python packages (any name from pypi.org; numpy, pandas... come from Termux's own packages) |
+| JavaScript | Node.js LTS | Node's built-in modules (fs, http, path, crypto...) | `npm install <name>` in ⚙ → Run a command, inside your project folder |
+| C, C++ | clang (Termux) / gcc and g++ (Linux) | C and C++ standard libraries, `math.h` linked | `pkg install <library>` in Termux |
+| SQL | Python's built-in SQLite | All of SQLite | – |
+| Shell | bash | Termux's usual command-line tools | `pkg install <tool>` |
+| HTML, CSS | nothing needed | Opens in the phone's browser | – |
+| JSON, Markdown, Text | nothing needed | Edit only (JSON can be formatted and checked) | – |
+
+clang is about 300 MB once installed. On a phone short of space, install without it: `POCKETCODE_SKIP_CLANG=1 bash installer/install-termux.sh` (C and C++ then say "No C compiler" until you run `pkg install clang`).
+
 ### Optional: the PocketCode launcher app (APK)
 
 A small app that gives PocketCode its own icon. Tap it and it asks Termux to start PocketCode Lite, then shows it full screen. Output from your programs appears in the output panel inside the app. Web pages you build and outside links open in your phone's browser. The full IDE is one menu item away.

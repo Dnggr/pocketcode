@@ -98,13 +98,24 @@ install_cli() {
   cp -R "$REPO/lite/." "$SHARE/lite/"
   cp -R "$REPO/samples/." "$SHARE/samples/"
 }
+# The languages PocketCode Lite runs: Python, JavaScript (Node.js), C and C++ (clang), SQL
+# (Python's own sqlite3) and shell. Set POCKETCODE_SKIP_CLANG=1 to leave out the C/C++ compiler
+# (about 300 MB installed) on a phone that is short of space.
+lite_languages() {
+  local p
+  local list="python python-pip nodejs-lts sqlite"
+  [ "${POCKETCODE_SKIP_CLANG:-0}" = "1" ] || list="$list clang"
+  for p in $list; do
+    step "$p" pkg_install "$p" || true
+  done
+}
 # PocketCode Lite needs only Python. If the full IDE cannot be installed, still leave the user
-# with a working editor instead of nothing.
+# with a working editor (and the languages it runs) instead of nothing.
 lite_fallback() {
   mkdir -p "$BIN_DIR" "$SHARE"
-  command -v python >/dev/null 2>&1 || pkg_install python >>"$LOG" 2>&1 || true
+  lite_languages
   if install_cli >>"$LOG" 2>&1; then
-    echo "[ OK ] PocketCode Lite (the light editor) is installed anyway. Start it with: pocketcode lite"
+    echo "[ OK ] PocketCode Lite (the light editor) is installed anyway. Start it with: pocketcode start"
   fi
 }
 
@@ -113,7 +124,8 @@ step "pkg update" pkg update -y || true
 step "pkg upgrade" pkg upgrade -y -o Dpkg::Options::=--force-confold || true
 step "tur-repo" pkg_install tur-repo || { lite_fallback; die "tur-repo is required for code-server"; }
 step "pkg update (with tur-repo)" pkg update -y || true
-for p in python python-pip ruff nodejs-lts sqlite postgresql redis git ripgrep openssh curl; do
+lite_languages
+for p in ruff postgresql redis git ripgrep openssh curl; do
   step "$p" pkg_install "$p" || true
 done
 for m in redis tinydb pymongo; do

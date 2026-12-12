@@ -69,7 +69,8 @@ fi
 
 echo "== 1. Packages =="
 step "apt-get update" "${SUDO[@]}" apt-get update || true
-for p in python3 python3-pip python3-venv sqlite3 postgresql redis-server git ripgrep curl; do
+# build-essential: gcc and g++, so C and C++ files run in PocketCode Lite.
+for p in python3 python3-pip python3-venv sqlite3 build-essential postgresql redis-server git ripgrep curl; do
   step "$p" apt_install "$p" || true
 done
 
