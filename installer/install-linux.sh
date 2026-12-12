@@ -116,11 +116,16 @@ if command -v code-server >/dev/null 2>&1 || [ -d "$HOME/.local/share/code-serve
   echo "PocketCode no longer uses it. Delete its data with: pocketcode remove-ide"
 fi
 echo
-echo "Next:"
-echo "  1. Open a new terminal (or run: source ~/.bashrc)"
-echo "  2. pocketcode start"
-echo "  3. Open http://127.0.0.1:8081 in your browser"
-echo "  4. Something wrong? pocketcode doctor"
+if "$BIN_DIR/pocketcode" status 2>/dev/null | grep -q "running at"; then
+  echo "PocketCode is running the new version: reload http://127.0.0.1:8081"
+  echo "Something wrong? pocketcode doctor"
+else
+  echo "Next:"
+  echo "  1. Open a new terminal (or run: source ~/.bashrc)"
+  echo "  2. pocketcode start"
+  echo "  3. Open http://127.0.0.1:8081 in your browser"
+  echo "  4. Something wrong? pocketcode doctor"
+fi
 
 if [ "${#FAILED[@]}" -gt 0 ]; then
   exit 1

@@ -135,13 +135,23 @@ if command -v code-server >/dev/null 2>&1 || [ -d "$HOME/.local/share/code-serve
   echo "The full IDE from an older PocketCode is still installed (about 500 MB)."
   echo "PocketCode no longer uses it. Free the space with: pocketcode remove-ide"
 fi
-cat <<'NEXT'
+if "$BIN_DIR/pocketcode" status 2>/dev/null | grep -q "running at"; then
+  cat <<'NEXT'
+
+PocketCode is running the new version: reload http://127.0.0.1:8081 (or reopen the app).
+Something wrong? pocketcode doctor
+NEXT
+else
+  cat <<'NEXT'
 
 Next:
   1. pocketcode start
   2. Open http://127.0.0.1:8081 in Chrome, or install the PocketCode app (see the README):
      one tap starts and opens the editor.
   3. Something wrong? pocketcode doctor
+NEXT
+fi
+cat <<'NEXT'
 
 Battery: Android stops background apps. In Android Settings -> Apps -> Termux -> Battery,
 choose "Unrestricted" (or turn off battery optimisation) so PocketCode keeps running.
