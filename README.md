@@ -135,6 +135,7 @@ clang is about 300 MB once installed. On a phone short of space, install without
 | `pocketcode status` | Running or not, where your files are, where the log is |
 | `pocketcode update` | Download the latest PocketCode (`git pull` in the folder you installed from) and run the installer again |
 | `pocketcode doctor` | Check Python, the languages and the editor. Every line is PASS or FAIL, and a FAIL prints its fix |
+| `pocketcode selftest` | Run every language (Python, JavaScript, C, C++, Shell, SQL, HTML, JSON) and a backup through the editor running on this device, with timings. One PASS/FAIL line per check; paste the report when asking for help |
 | `pocketcode remove-ide` | Delete the full IDE that older PocketCode versions installed (asks first; frees about 500 MB) |
 
 Settings by environment variable: `POCKETCODE_PROJECTS` (your files, default `~/projects`), `POCKETCODE_LITE_PORT` (default `8081`; previews use the next port; the app only knows 8081).
@@ -151,9 +152,10 @@ pocketcode/
 │  ├─ install-linux.sh         # Debian/Ubuntu, also used inside WSL2
 │  └─ install-windows.ps1      # enables WSL2 + Ubuntu, then runs install-linux.sh
 ├─ bin/
-│  └─ pocketcode               # start | stop | restart | status | update | doctor | remove-ide
+│  └─ pocketcode               # start | stop | restart | status | update | doctor | selftest | remove-ide
 ├─ lite/                       # the editor
 │  ├─ server.py                # Python standard library only: files, run, SQL, pip, previews
+│  ├─ selftest.py              # pocketcode selftest: every language through the running editor
 │  └─ web/                     # the page: index.html, app.js, app.css, manifest, icons, vendor/ (CodeMirror 5, MIT)
 ├─ android/                    # the app: starts the editor through Termux, shows it in a WebView
 ├─ .github/workflows/

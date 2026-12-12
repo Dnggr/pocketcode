@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# pocketcode: start | stop | restart | status | update | doctor | remove-ide
+# pocketcode: start | stop | restart | status | update | doctor | selftest | remove-ide
 #
 # PocketCode is one small editor, PocketCode Lite (lite/server.py), at http://127.0.0.1:8081.
 set -euo pipefail
@@ -363,6 +363,20 @@ cmd_doctor() {
   fi
 }
 
+# Run every language through the editor running on this device; prints PASS/FAIL per check.
+cmd_selftest() {
+  local py
+  py=$(python_bin)
+  if [ -z "$py" ] || [ ! -f "$LITE_DIR/selftest.py" ]; then
+    echo "[FAIL] The self-test is not installed. Run: pocketcode update"
+    return 1
+  fi
+  if ! lite_answers; then
+    cmd_start || return 1
+  fi
+  "$py" "$LITE_DIR/selftest.py" "$LITE_PORT"
+}
+
 usage() {
   cat <<USAGE
 Usage: pocketcode <command>
@@ -373,6 +387,7 @@ Usage: pocketcode <command>
   status      Running or not, where your files are
   update      Download the latest PocketCode and install it
   doctor      Check Python, the languages and the editor (PASS/FAIL with the fix)
+  selftest    Run every language through the editor on this device and report PASS/FAIL
   remove-ide  Delete the full IDE that older PocketCode versions installed (frees about 500 MB)
 USAGE
 }
@@ -384,6 +399,7 @@ case "${1:-start}" in
   status) cmd_status ;;
   update) cmd_update ;;
   doctor) cmd_doctor ;;
+  selftest | test) cmd_selftest ;;
   remove-ide) cmd_remove_ide "${2:-}" ;;
   ide | full)
     echo "[FAIL] The full IDE is no longer part of PocketCode. Use: pocketcode start  ($(lite_url))"
