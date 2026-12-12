@@ -37,6 +37,13 @@ from urllib.parse import parse_qs, quote, unquote, urlparse
 HERE = os.path.dirname(os.path.realpath(__file__))
 WEB = os.path.join(HERE, "web")
 IS_TERMUX = "TERMUX_VERSION" in os.environ or os.path.isdir("/data/data/com.termux/files/usr")
+if IS_TERMUX and not os.path.isdir(os.environ.get("TMPDIR", "")):
+    # Android has no /tmp. Without TMPDIR (possible when the app starts PocketCode), backups,
+    # clang and the user's own programs would have nowhere to put temporary files.
+    _termux_tmp = os.path.join(os.environ.get("PREFIX") or "/data/data/com.termux/files/usr", "tmp")
+    os.makedirs(_termux_tmp, exist_ok=True)
+    os.environ["TMPDIR"] = _termux_tmp
+    tempfile.tempdir = _termux_tmp
 MAX_FILE = 2 * 1024 * 1024  # largest file the editor opens or saves
 MAX_UPLOAD = 8 * 1024 * 1024  # largest file imported from the phone
 MAX_OUTPUT = 400_000  # characters of output kept per run
@@ -294,7 +301,55 @@ def which(*names):
     return None
 
 
-COMPILE_AND_RUN = 'if "$0" "$1" -o ./.a.out -lm; then shift; ./.a.out "$@"; code=$?; else code=$?; fi; rm -f ./.a.out; exit $code'
+# Compile into the build cache, then run. "Compiling..." ends in \r, so the program's first line
+# (or the compiler's errors) replaces it. sh -c SCRIPT compiler program source arguments...
+COMPILE_AND_RUN = ('c=$0; exe=$1; src=$2; shift 2; printf "Compiling %s...\\r" "${src#./}"; '
+                   'if "$c" "$src" -o "$exe.tmp" -lm; then mv -f "$exe.tmp" "$exe"; exec "$exe" "$@"; '
+                   'else code=$?; rm -f "$exe.tmp"; exit $code; fi')
+BUILD_KEEP = 20   # compiled programs kept in the cache
+
+
+def build_dir():
+    """Where compiled C/C++ programs go: the system's temporary folder (Termux sets one), not the
+    user's folder. Phone storage (~/storage/shared) cannot run programs, and the cache lets an
+    unchanged file run again without compiling, which takes seconds on a phone."""
+    folder = os.path.join(tempfile.gettempdir(), "pocketcode-build-%d" % os.getuid())
+    os.makedirs(folder, mode=0o700, exist_ok=True)
+    return folder
+
+
+def compiled_program(compiler, full):
+    """(path of the cached program, True if it is already built). The key covers the compiler,
+    the source and the header files next to it, so changing any of them compiles again."""
+    digest = hashlib.sha1(compiler.encode("utf-8", "surrogateescape"))
+    with open(full, "rb") as handle:
+        digest.update(handle.read())
+    folder = os.path.dirname(full)
+    try:
+        headers = sorted(n for n in os.listdir(folder) if n.lower().endswith((".h", ".hpp", ".hh")))
+    except OSError:
+        headers = []
+    for name in headers:
+        try:
+            with open(os.path.join(folder, name), "rb") as handle:
+                digest.update(name.encode("utf-8", "surrogateescape") + b"\0" + handle.read())
+        except OSError:
+            pass
+    cache = build_dir()
+    program = os.path.join(cache, digest.hexdigest()[:20])
+    if os.path.isfile(program) and os.access(program, os.X_OK):
+        try:
+            os.utime(program)   # recently used: kept longest
+        except OSError:
+            pass
+        return program, True
+    try:
+        entries = sorted((os.path.getmtime(os.path.join(cache, n)), n) for n in os.listdir(cache))
+        for _, name in entries[:max(0, len(entries) - BUILD_KEEP + 1)]:
+            os.remove(os.path.join(cache, name))
+    except OSError:
+        pass
+    return program, False
 
 
 def split_args(text):
@@ -302,6 +357,16 @@ def split_args(text):
         return shlex.split(text)
     except ValueError:
         raise ApiError("The arguments have a quote that is never closed.")
+
+
+def compile_and_run(compiler, full, name, args):
+    try:
+        program, ready = compiled_program(compiler, full)
+    except OSError as error:
+        raise ApiError("Could not prepare the compiled program: %s" % error)
+    if ready:
+        return [program] + args
+    return ["sh", "-c", COMPILE_AND_RUN, compiler, program, "./" + name] + args
 
 
 def runner_for(full, args=()):
@@ -322,12 +387,12 @@ def runner_for(full, args=()):
         compiler = which("clang", "gcc", "cc")
         if not compiler:
             raise ApiError("No C compiler. " + ("In Termux run: pkg install clang" if IS_TERMUX else "Install gcc or clang first."))
-        return ["sh", "-c", COMPILE_AND_RUN, compiler, "./" + name] + args
+        return compile_and_run(compiler, full, name, args)
     if ext in (".cpp", ".cc", ".cxx"):
         compiler = which("clang++", "g++", "c++")
         if not compiler:
             raise ApiError("No C++ compiler. " + ("In Termux run: pkg install clang" if IS_TERMUX else "Install g++ or clang first."))
-        return ["sh", "-c", COMPILE_AND_RUN, compiler, "./" + name] + args
+        return compile_and_run(compiler, full, name, args)
     raise ApiError("PocketCode Lite cannot run %s files. It runs .py, .js, .sh, .c, .cpp, .sql and opens .html in the browser." % (ext or "these"))
 
 
@@ -1204,6 +1269,8 @@ class Handler(BaseHTTPRequestHandler):
                 "termux": IS_TERMUX,
                 "python": "%d.%d.%d" % sys.version_info[:3],
                 "node": bool(which("node", "nodejs")),
+                # Python's own module names, to explain a user file that hides one (random.py).
+                "stdlib": sorted(n for n in getattr(sys, "stdlib_module_names", ()) if not n.startswith("_")),
                 "previewPort": PREVIEW_PORT,
             }
         if path == "/api/search":

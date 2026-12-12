@@ -720,6 +720,7 @@
           setRunning(null);
           linkifyOutput();
           offerMissingModule();
+          explainShadowedModule();
           refreshTabs();
           var ok = part.code === 0;
           if (part.seconds >= 10 && navigator.vibrate) { try { navigator.vibrate(ok ? 60 : [60, 80, 60]); } catch (error) { /* not allowed */ } }
@@ -801,6 +802,29 @@
       : "The module \u201C" + match[1] + "\u201D was not found. If it is your own file, check its name and folder. If it is a package from pypi.org: "));
     button.addEventListener("click", function () { pip("install", name); });
     note.appendChild(button);
+    $("out-body").appendChild(note);
+    $("out-body").scrollTop = $("out-body").scrollHeight;
+  }
+
+  // A file named like one of Python's own modules (random.py, string.py...) is imported instead
+  // of that module, which ends in a confusing error. Say what happened and how to fix it.
+  function explainShadowedModule() {
+    var text = $("out-body").textContent;
+    var match = /partially initialized module '([A-Za-z0-9_]+)'|module '([A-Za-z0-9_]+)' has no attribute/.exec(text);
+    if (!match) { return; }
+    var name = match[1] || match[2];
+    // Only for Python's own modules and well-known packages: your own utils.py missing a
+    // function gives the same error and is a different problem.
+    var known = (info.stdlib || []).indexOf(name) >= 0 || POPULAR_NAMES[name] || MODULE_PACKAGES[name] ||
+      ["numpy", "pandas", "requests", "flask", "matplotlib", "pygame"].indexOf(name) >= 0;
+    if (!known) { return; }
+    // Only when the traceback shows the user's own file of that name, not a library's.
+    var own = new RegExp('File "([^"\\n]*[\\/])?' + name + '\\.py"').exec(text);
+    if (!own || /[\\/](lib|site-packages|dist-packages)[\\/]/.test(own[0])) { return; }
+    var note = el("div", "note");
+    note.appendChild(document.createTextNode("Your file " + name + ".py has the same name as Python\u2019s own \u201C" + name +
+      "\u201D module, so Python imported your file instead of it. Rename your file (for example my_" + name +
+      ".py) with \u22EF in the files list."));
     $("out-body").appendChild(note);
     $("out-body").scrollTop = $("out-body").scrollHeight;
   }
