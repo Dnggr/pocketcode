@@ -851,6 +851,9 @@
         });
       }, "danger-text"]
     ];
+    if (entry.dir) {
+      items.unshift(["Download as zip", function () { location.href = "/zip/" + path.split("/").map(q).join("/"); }]);
+    }
     if (!entry.dir) {
       items.unshift(["Download to phone", function () { location.href = "/download/" + path.split("/").map(q).join("/"); }]);
     }
@@ -924,11 +927,13 @@
       ["New file", function () { newItem(false); }],
       ["Python packages", openPackages],
       ["Find and replace", openFind],
+      ["Search all files", searchFiles],
       null,
       ["Python console", function () { startConsole("python"); }],
       ["Run a command", runCommand],
       ["Format file", formatFile],
       ["Copy output", function () { copyText($("out-body").innerText); }],
+      ["Back up all files (zip)", function () { location.href = "/zip/"; }],
       null,
       ["Text bigger", function () { fontSize = Math.min(24, fontSize + 1); applyFontSize(); remember(); }],
       ["Text smaller", function () { fontSize = Math.max(10, fontSize - 1); applyFontSize(); remember(); }],
@@ -1077,6 +1082,37 @@
       ["Find and replace", openFind]
     ], anchor);
   }
+
+  // Find text in every file of the projects folder; tap a result to open it there.
+  function searchFiles() {
+    var start = cm.somethingSelected() && cm.getSelection().indexOf("\n") < 0 ? cm.getSelection() : lastSearch;
+    ask("Search in all files", start).then(function (text) {
+      if (!text || !text.trim()) { return; }
+      lastSearch = text;
+      if (running) { toast("Stop the running program first."); return; }
+      Promise.all(tabs.map(function (tab) { return saveNow(tab); })).then(function () {
+        return get("/api/search?q=" + q(text));
+      }).then(function (answer) {
+        clearOutput();
+        showOutput(true);
+        $("out-title").textContent = "Search";
+        var count = answer.hits.length;
+        setStatus(count ? count + (answer.more ? "+" : "") + (count === 1 ? " line" : " lines") : "nothing found", count ? "ok" : "bad");
+        var body = $("out-body");
+        answer.hits.forEach(function (hit) {
+          var row = el("div", "hit");
+          var link = el("span", "link", hit.path + ":" + hit.line);
+          row.appendChild(link);
+          row.appendChild(el("span", "hit-text", "  " + hit.text));
+          row.addEventListener("click", function () { jumpTo(hit.path, hit.line); });
+          body.appendChild(row);
+        });
+        if (answer.more) { body.appendChild(el("div", "note", "More matches exist. Search for something more specific to see them.")); }
+        if (!count) { body.appendChild(el("div", "note", "No file contains \u201c" + text + "\u201d.")); }
+      }).catch(fail);
+    });
+  }
+  var lastSearch = "";
 
   function formatFile() {
     if (!active) { return; }

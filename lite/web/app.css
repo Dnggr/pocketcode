@@ -188,3 +188,6 @@ table.grid td.num { text-align: right; color: #c3a6ff; }
 .help-row { display: flex; gap: 12px; padding: 8px 0; border-bottom: 1px solid #1d2733; font-size: 14px; line-height: 1.4; }
 .help-key { flex: none; width: 84px; color: var(--accent); font-weight: 600; }
 .help-text { flex: 1; min-width: 0; word-break: break-word; }
+
+#out-body .hit { padding: 7px 0; border-bottom: 1px solid var(--line, #263241); font-family: ui-monospace, "Roboto Mono", Menlo, Consolas, monospace; font-size: 13px; white-space: pre-wrap; word-break: break-word; }
+#out-body .hit-text { color: var(--dim); }

@@ -325,6 +325,6 @@ Both installers are safe to run again. They back up `settings.json` before repla
 
 **"Could not save" appears.** The editor keeps your text and tries again every few seconds. If Termux was closed, open it and run `pocketcode lite`; the save then goes through. Closing a tab that is not saved asks first.
 
-**"This file is not text PocketCode Lite can edit".** The file is not UTF-8 text (an image, a database, or text in an old encoding). Lite refuses to open it so that saving cannot damage it.
+**"That file is not UTF-8 text, so it cannot be edited here without damaging it".** The file is not UTF-8 text (an image, a database, or text in an old encoding). Lite refuses to open it so that saving cannot damage it.
 
 **"PocketCode Lite cannot start: port 8081 or 8082 is in use".** Run `pocketcode stop`, then `pocketcode lite`. To use other ports: `POCKETCODE_LITE_PORT=9000 pocketcode lite` (previews then use 9001; the launcher app only knows 8081).

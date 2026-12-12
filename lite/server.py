@@ -26,6 +26,7 @@ import sys
 import tempfile
 import threading
 import time
+import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, quote, unquote, urlparse
 
@@ -636,6 +637,82 @@ def list_dir(relative):
     return {"path": "" if full == ROOT else rel(full), "entries": entries}
 
 
+def project_files(top):
+    """Every file under a folder, skipping caches, hidden folders and links to folders."""
+    for folder, names, files in os.walk(top):
+        names[:] = sorted(n for n in names if n not in SKIP_NAMES and not n.startswith("."))
+        for name in sorted(files):
+            if name != ".a.out":
+                yield os.path.join(folder, name)
+
+
+MAX_HITS = 200
+
+
+def search(needle):
+    """Find text in all project files (case does not matter)."""
+    needle = needle.strip().lower()
+    if not needle:
+        raise ApiError("Type something to search for.")
+    hits, more, started = [], False, time.time()
+    for full in project_files(ROOT):
+        if more or time.time() - started > 8:
+            more = True
+            break
+        try:
+            if os.path.getsize(full) > MAX_FILE or not is_inside(full):
+                continue
+            with open(full, "rb") as handle:
+                data = handle.read()
+            if b"\0" in data[:4096]:
+                continue
+            text = data.decode("utf-8")
+        except (OSError, UnicodeDecodeError):
+            continue
+        if needle not in text.lower():
+            continue
+        for number, line in enumerate(text.splitlines(), 1):
+            if needle in line.lower():
+                if len(hits) >= MAX_HITS:
+                    more = True
+                    break
+                hits.append({"path": rel(full), "line": number, "text": line.strip()[:160]})
+    return {"hits": hits, "more": more}
+
+
+MAX_ZIP = 200 * 1024 * 1024
+
+
+def make_zip(relative):
+    """A zip of a folder, written to a temporary file. Returns (open file, size, name)."""
+    top = safe_path(relative)
+    if not os.path.isdir(top):
+        raise ApiError("No such folder.", 404)
+    out = tempfile.TemporaryFile()
+    total = 0
+    try:
+        with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as archive:
+            for full in project_files(top):
+                if not os.path.isfile(full) or not is_inside(full):
+                    continue
+                total += os.path.getsize(full)
+                if total > MAX_ZIP:
+                    raise ApiError("This folder is larger than 200 MB. Download its subfolders one at a time.")
+                archive.write(full, os.path.relpath(full, top))
+    except BaseException:
+        out.close()
+        raise
+    size = out.tell()
+    out.seek(0)
+    name = re.sub(r"[^A-Za-z0-9._ -]", "_", os.path.basename(top)) or "projects"
+    return out, size, name + ".zip"
+
+
+def is_inside(full):
+    real = os.path.realpath(full)
+    return real == ROOT or real.startswith(ROOT + os.sep)
+
+
 def read_file(relative):
     full = safe_path(relative)
     if not os.path.isfile(full):
@@ -823,6 +900,22 @@ class Handler(BaseHTTPRequestHandler):
             body += RELOAD_SNIPPET
         self.send_bytes(200, body, kind)
 
+    def send_zip(self, relative):
+        handle, size, name = make_zip(relative)
+        try:
+            self.send_response(200)
+            self.send_header("Content-Type", "application/zip")
+            self.send_header("Content-Length", str(size))
+            self.send_header("Content-Disposition", 'attachment; filename="%s"' % name)
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            for key, value in self.extra_headers:
+                self.send_header(key, value)
+            self.end_headers()
+            shutil.copyfileobj(handle, self.wfile, 64 * 1024)
+        finally:
+            handle.close()
+
     def body_json(self):
         length = int(self.headers.get("Content-Length") or 0)
         if length > MAX_UPLOAD * 2:
@@ -866,6 +959,10 @@ class Handler(BaseHTTPRequestHandler):
                 if self.cross_site():
                     raise ApiError("Forbidden.", 403)
                 self.send_file(safe_path(path[len("/download/"):]), download=True)
+            elif path == "/zip" or path.startswith("/zip/"):
+                if self.cross_site():
+                    raise ApiError("Forbidden.", 403)
+                self.send_zip(path[len("/zip/"):])
             elif path.startswith("/api/"):
                 if not self.same_origin() or self.headers.get("X-PocketCode") != "1":
                     raise ApiError("Forbidden.", 403)
@@ -908,6 +1005,8 @@ class Handler(BaseHTTPRequestHandler):
                 "fullIde": bool(which("pocketcode")) and bool(which("code-server")),
                 "previewPort": PREVIEW_PORT,
             }
+        if path == "/api/search":
+            return search(query.get("q", ""))
         if path == "/api/tree":
             return list_dir(query.get("path", ""))
         if path == "/api/file":
