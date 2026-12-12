@@ -8,11 +8,12 @@
 
   // ------------------------------------------------------------------ server calls
 
-  function api(method, path, body) {
+  function api(method, path, body, keep) {
     var options = { method: method, headers: { "X-PocketCode": "1" } };
     if (body !== undefined) {
       options.headers["Content-Type"] = "application/json";
       options.body = JSON.stringify(body);
+      if (keep && options.body.length < 60000) { options.keepalive = true; }   // may finish after the page is hidden
     }
     return fetch(path, options).then(function (response) {
       return response.json().catch(function () { return { error: "Bad answer from the server." }; }).then(function (data) {
@@ -241,7 +242,7 @@
       delete opening[path];
       var again = tabs.filter(function (t) { return t.path === file.path; })[0];
       if (again) { activate(again); return again; }
-      var tab = { path: file.path, saved: file.text, doc: CodeMirror.Doc(file.text, MODES[extOf(file.path)] || null), timer: 0 };
+      var tab = { path: file.path, saved: file.text, doc: CodeMirror.Doc(file.text, MODES[extOf(file.path)] || null), timer: 0, crlf: !!file.crlf };
       tab.doc.on("change", function () {
         markDirty(tab);
         clearTimeout(tab.timer);
@@ -265,6 +266,7 @@
         if (file.text === tab.saved || tab.doc.getValue() !== tab.saved) { return; }
         var cursor = tab.doc.getCursor(), scroll = tab === active ? cm.getScrollInfo() : null;
         tab.saved = file.text;
+        tab.crlf = !!file.crlf;
         tab.doc.setValue(file.text);
         tab.doc.setCursor(cursor);
         if (scroll) { cm.scrollTo(scroll.left, scroll.top); }
@@ -274,21 +276,37 @@
     });
   }
 
-  function saveNow(tab) {
-    if (!tab) { return Promise.resolve(); }
+  // Saves of one file run one after another, and each answers true (on disk) or false.
+  function saveNow(tab, keep) {
+    if (!tab) { return Promise.resolve(true); }
     clearTimeout(tab.timer);
-    var text = tab.doc.getValue();
-    if (text === tab.saved) { return Promise.resolve(); }
-    return post("/api/file", { path: tab.path, text: text }).then(function () {
-      tab.saved = text;
-      markDirty(tab);
-    }).catch(fail);
+    tab.chain = (tab.chain || Promise.resolve()).then(function () {
+      var text = tab.doc.getValue();
+      if (text === tab.saved) { return true; }
+      return api("POST", "/api/file", { path: tab.path, text: text, crlf: tab.crlf }, keep).then(function () {
+        tab.saved = text;
+        tab.failed = false;
+        markDirty(tab);
+        return true;
+      }, function (error) {
+        if (!tab.failed) { fail(error); }   // say it once, then keep trying quietly
+        tab.failed = true;
+        clearTimeout(tab.timer);
+        if (tabs.indexOf(tab) >= 0) { tab.timer = setTimeout(function () { saveNow(tab); }, 5000); }
+        return false;
+      });
+    });
+    return tab.chain;
   }
 
   function closeTab(tab) {
-    saveNow(tab).then(function () {
+    saveNow(tab).then(function (saved) {
+      if (saved || tabs.indexOf(tab) < 0) { return true; }
+      return confirmBox("Could not save " + baseName(tab.path) + ".\nClose it anyway and lose the changes?", "Close");
+    }).then(function (go) {
       var index = tabs.indexOf(tab);
-      if (index < 0) { return; }
+      if (!go || index < 0) { return; }
+      clearTimeout(tab.timer);
       tabs.splice(index, 1);
       if (active === tab) {
         active = null;
@@ -302,7 +320,7 @@
 
   // Save when the app goes to the background: Android may kill the page without warning.
   document.addEventListener("visibilitychange", function () {
-    if (document.hidden) { tabs.forEach(saveNow); }
+    if (document.hidden) { tabs.forEach(function (tab) { saveNow(tab, true); }); }
   });
 
   // ------------------------------------------------------------------ completion
@@ -443,31 +461,53 @@
     $("output").hidden = !show;
     setTimeout(function () { cm.refresh(); }, 0);
   }
-  function clearOutput() { $("out-body").textContent = ""; outPre = null; outSize = 0; }
+  function clearOutput() { $("out-body").textContent = ""; outPre = null; outTail = null; outSize = 0; }
   function setStatus(text, kind) { $("out-status").textContent = text; $("out-status").className = kind || ""; }
   function appendText(text, className) {
     var body = $("out-body");
     var stick = body.scrollHeight - body.scrollTop - body.clientHeight < 40;
-    if (className || !outPre) {
-      var pre = el("pre", className || "");
-      body.appendChild(pre);
-      if (!className) { outPre = pre; } else { outPre = null; }
-      pre.textContent = text;
+    if (className) {
+      var note = el("pre", className);
+      note.textContent = text;
+      body.appendChild(note);
+      outPre = null;
+      outTail = null;
     } else {
-      outPre.appendChild(document.createTextNode(text));
+      if (!outPre) {
+        outPre = el("pre", "");
+        outTail = document.createTextNode("");
+        outPre.appendChild(outTail);
+        body.appendChild(outPre);
+      }
+      // outTail is the unfinished last line: "\r" starts it over (progress bars).
+      var lines = text.split("\n"), tail = outTail.data, finished = "";
+      lines.forEach(function (piece, index) {
+        var back = piece.lastIndexOf("\r");
+        tail = back >= 0 ? piece.slice(back + 1) : (index ? piece : tail + piece);
+        if (index < lines.length - 1) { finished += tail + "\n"; tail = ""; }
+      });
+      if (finished) { outPre.insertBefore(document.createTextNode(finished), outTail); }
+      outTail.data = tail;
+      if (!tail && outPre.childNodes.length > 400) { outPre = null; outTail = null; }   // new block now and then, so old ones can be dropped
     }
     outSize += text.length;
     while (outSize > 300000 && body.firstChild && body.firstChild !== body.lastChild) {   // keep a slow phone responsive
       outSize -= body.firstChild.textContent.length;
       body.removeChild(body.firstChild);
     }
-    if (outPre && outPre.childNodes.length > 400) { outPre = null; }   // start a new block now and then, so old ones can be dropped
     if (stick) { body.scrollTop = body.scrollHeight; }
   }
+  var outTail = null;
   var outSize = 0;
-  // Remove terminal colour codes and apply carriage returns (progress bars) the simple way.
+  // Remove terminal colour codes. Carriage returns are applied by appendText.
   function clean(text) {
-    return text.replace(/\u001b\[[0-9;?]*[A-Za-z]/g, "").replace(/\u001b\][^\u0007]*\u0007/g, "").replace(/\r\n/g, "\n").replace(/[^\n]*\r/g, "");
+    return text.replace(/\u001b\[[0-9;?]*[A-Za-z]/g, "").replace(/\u001b\][^\u0007]*\u0007/g, "").replace(/\u001b[=>()][0-9A-B]?/g, "").replace(/\r+\n/g, "\n");
+  }
+  // Output arrives in pieces: hold back a colour code or "\r\n" that was cut in the middle.
+  function cutPartial(text) {
+    var cut = /(\u001b(\[[0-9;?]*|\][^\u0007]*)?|\r+)$/.exec(text);
+    if (!cut || cut[0].length > 200) { return [text, ""]; }
+    return [text.slice(0, cut.index), cut[0]];
   }
   function setRunning(state) {
     running = state;
@@ -483,13 +523,16 @@
     $("out-title").textContent = title;
     setStatus("running…");
     showOutput(true);
-    var state = { id: id, next: 0 };
+    var state = { id: id, next: 0, carry: "", misses: 0 };
     setRunning(state);
     (function poll() {
       get("/api/proc?id=" + q(id) + "&from=" + state.next).then(function (part) {
         if (running !== state) { return; }
         state.next = part.next;
-        if (part.text) { appendText(clean(part.text)); }
+        state.misses = 0;
+        var pieces = part.done ? [state.carry + part.text, ""] : cutPartial(state.carry + part.text);
+        state.carry = pieces[1];
+        if (pieces[0]) { appendText(clean(pieces[0])); }
         if (part.done) {
           setRunning(null);
           linkifyOutput();
@@ -502,7 +545,9 @@
           poll();
         }
       }).catch(function (error) {
-        if (running === state) { setRunning(null); setStatus("lost contact", "bad"); fail(error); }
+        if (running !== state) { return; }
+        if (++state.misses <= 4) { setTimeout(poll, 1200); return; }   // a hiccup is not the end of the program
+        setRunning(null); setStatus("lost contact", "bad"); fail(error);
       });
     })();
   }
@@ -639,12 +684,20 @@
 
   function run() {
     if (running) { stop(); return; }
+    if (starting) { return; }
     if (!active) { toast("Open a file first."); return; }
-    var tab = active, text = tab.doc.getValue();
+    var tab = active, text;
     runDir = parentOf(tab.path);
     clearTimeout(tab.timer);
-    post("/api/run", { path: tab.path, text: text }).then(function (answer) {
+    starting = true;
+    // Queued behind any save of this file that is still on its way.
+    tab.chain = (tab.chain || Promise.resolve()).then(function () {
+      text = tab.doc.getValue();
+      return post("/api/run", { path: tab.path, text: text, crlf: tab.crlf });
+    }).then(function (answer) {
+      starting = false;
       tab.saved = text;
+      tab.failed = false;
       markDirty(tab);
       if (answer.open) {
         var address = answer.open;
@@ -656,8 +709,9 @@
       } else {
         follow(answer.id, baseName(tab.path));
       }
-    }).catch(fail);
+    }).catch(function (error) { starting = false; fail(error); });
   }
+  var starting = false;
 
   $("btn-run").addEventListener("click", run);
   $("btn-output").addEventListener("click", function () { showOutput($("output").hidden); });
@@ -665,6 +719,15 @@
   $("out-clear").addEventListener("click", function () { clearOutput(); if (!running) { setStatus(""); } });
   $("out-size").addEventListener("click", function () { $("output").classList.toggle("tall"); cm.refresh(); });
   $("out-stop").addEventListener("click", stop);
+  $("stdin-eof").addEventListener("click", function () {
+    if (!running) { return; }
+    appendText("(end of input)\n", "echo");
+    post("/api/stdin", { id: running.id, eof: true }).catch(fail);
+  });
+  // Buttons here must not take the focus, or the keyboard closes on every tap.
+  ["out-bar", "out-input", "pip-form"].forEach(function (id) {
+    $(id).addEventListener("mousedown", function (event) { if (event.target.tagName === "BUTTON") { event.preventDefault(); } });
+  });
   $("out-input").addEventListener("submit", function (event) {
     event.preventDefault();
     if (!running) { return; }
@@ -775,8 +838,10 @@
         ask("Rename to", entry.name).then(function (name) {
           if (!name || name === entry.name) { return; }
           var wait = tabs.filter(function (t) { return t.path === path; }).map(saveNow);
-          Promise.all(wait).then(function () { return post("/api/rename", { from: path, to: join(parentOf(path), name) }); })
-            .then(function (done) { retarget(path, done.path); return loadDir(dir); }).catch(fail);
+          Promise.all(wait).then(function (saved) {
+            if (saved.indexOf(false) >= 0) { throw new Error("Could not save the file, so it was not renamed."); }
+            return post("/api/rename", { from: path, to: join(parentOf(path), name) });
+          }).then(function (done) { retarget(path, done.path); return loadDir(dir); }).catch(fail);
         });
       }],
       ["Delete", function () {
@@ -876,10 +941,10 @@
 
   // ---- find and replace bar
   function matches(needle) {
-    var found = [], text = cm.getValue().toLowerCase(), at = -1;
-    needle = needle.toLowerCase();
+    var found = [], hit;
     if (!needle) { return found; }
-    while ((at = text.indexOf(needle, at + 1)) >= 0 && found.length < 5000) { found.push(at); }
+    var finder = new RegExp(needle.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "gi"), text = cm.getValue();
+    while ((hit = finder.exec(text)) && found.length < 5000) { found.push(hit.index); }
     return found;
   }
   function findStep(direction) {
@@ -947,12 +1012,11 @@
     return { first: from, last: last };
   }
   function copyText(text) {
-    var sorry = function () { toast("Could not copy. Long-press the text instead.", true); };
+    var sorry = function () { toast("Could not copy. Long-press the text instead.", true); return false; };
     if (navigator.clipboard && navigator.clipboard.writeText) {
-      return navigator.clipboard.writeText(text).then(function () { toast("Copied"); }, sorry);
+      return navigator.clipboard.writeText(text).then(function () { toast("Copied"); return true; }, sorry);
     }
-    sorry();
-    return Promise.resolve();
+    return Promise.resolve(sorry());
   }
   function selectedOrLine() {
     if (cm.somethingSelected()) { return cm.getSelection(); }
@@ -983,7 +1047,7 @@
       ["Copy", function () { copyText(selectedOrLine()); }],
       ["Cut", function () {
         var text = selectedOrLine();
-        copyText(text).then(function () { if (cm.somethingSelected()) { cm.replaceSelection(""); } else { cm.execCommand("deleteLine"); } });
+        copyText(text).then(function (copied) { if (!copied) { return; } if (cm.somethingSelected()) { cm.replaceSelection(""); } else { cm.execCommand("deleteLine"); } });
       }],
       ["Paste", function () {
         var sorry = function () { toast("Long-press in the editor and choose Paste.", true); };
@@ -1075,6 +1139,7 @@
   }
 
   function openFullIde() {
+    if (running) { toast("Stop the running program first."); return; }
     confirmBox("Open the full IDE?\nIt needs about 1 GB of memory and takes a while to start. Use the Back button to return here.", "Open").then(function (yes) {
       if (!yes) { return; }
       post("/api/full-ide").then(function (answer) {
@@ -1191,6 +1256,7 @@
       app.style.top = view.offsetTop + "px";
     }
     cm.refresh();
+    if (cm.hasFocus()) { cm.scrollIntoView(null, 30); }
   }
   if (window.visualViewport) {
     window.visualViewport.addEventListener("resize", fit);
@@ -1214,5 +1280,12 @@
       if (wanted) { activate(wanted); }
       if (!tabs.length) { return openFile("hello.py", true); }
     });
-  }).catch(fail).then(function () { renderTabs(); fit(); });
+  }).catch(fail).then(function () {
+    renderTabs();
+    fit();
+    return get("/api/procs").then(function (answer) {
+      var last = answer.running[answer.running.length - 1];
+      if (last && !running) { follow(last.id, last.title); }
+    }).catch(function () { /* older server */ });
+  });
 })();

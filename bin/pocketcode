@@ -90,8 +90,34 @@ pid_alive() { # pid_alive <pid-file>
 
 is_healthy() { curl -fsS -m 2 -o /dev/null "$(url)/healthz" 2>/dev/null; }
 lite_url() { echo "http://127.0.0.1:$LITE_PORT"; }
-lite_healthy() { curl -fsS -m 2 "$(lite_url)/healthz" 2>/dev/null | grep -q pocketcode-lite; }
 python_bin() { command -v python3 2>/dev/null || command -v python 2>/dev/null || true; }
+lite_healthy() {
+  local py
+  if command -v curl >/dev/null 2>&1; then
+    curl -fsS -m 3 "$(lite_url)/healthz" 2>/dev/null | grep -q pocketcode-lite
+    return
+  fi
+  py=$(python_bin)
+  [ -n "$py" ] || return 1
+  "$py" - "$(lite_url)/healthz" <<'PY' 2>/dev/null
+import sys, urllib.request
+try:
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    sys.exit(0 if b"pocketcode-lite" in opener.open(sys.argv[1], timeout=3).read() else 1)
+except Exception:
+    sys.exit(1)
+PY
+}
+# A busy phone can miss one check: ask a few times before deciding a live server is gone.
+lite_answers() {
+  local i
+  for i in 1 2 3; do
+    if lite_healthy; then return 0; fi
+    lite_running || return 1
+    sleep 1
+  done
+  return 1
+}
 
 need_code_server() {
   if ! command -v code-server >/dev/null 2>&1; then
@@ -224,7 +250,7 @@ stop_ide() {
 
 cmd_lite() {
   local py i
-  if lite_healthy; then
+  if lite_answers; then
     echo "[ OK ] PocketCode Lite is already running: $(lite_url)"
     return 0
   fi

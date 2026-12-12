@@ -12,7 +12,9 @@ this address on the device can run code as you. Requests from web pages on other
 """
 
 import argparse
+import codecs
 import json
+import math
 import mimetypes
 import os
 import re
@@ -21,18 +23,20 @@ import signal
 import sqlite3
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, quote, unquote, urlparse
 
-HERE = os.path.dirname(os.path.abspath(__file__))
+HERE = os.path.dirname(os.path.realpath(__file__))
 WEB = os.path.join(HERE, "web")
 IS_TERMUX = "TERMUX_VERSION" in os.environ or os.path.isdir("/data/data/com.termux/files/usr")
 MAX_FILE = 2 * 1024 * 1024  # largest file the editor opens or saves
 MAX_UPLOAD = 8 * 1024 * 1024  # largest file imported from the phone
 MAX_OUTPUT = 400_000  # characters of output kept per run
 MAX_ROWS = 500  # rows shown per SQL result
+SQL_SECONDS = 20  # longest a .sql file may run
 SKIP_NAMES = {"__pycache__", "node_modules", ".git"}
 
 ROOT = ""
@@ -72,7 +76,7 @@ def rel(full):
 class Proc:
     """A running command whose output the page reads in pieces."""
 
-    def __init__(self, argv, cwd, title, env=None):
+    def __init__(self, argv, cwd, title, env=None, terminal=False):
         self.title = title
         self.out = ""
         self.dropped = 0
@@ -80,21 +84,44 @@ class Proc:
         self.code = None
         self.cond = threading.Condition()
         self.started = time.time()
+        self.master = None
         full_env = dict(os.environ)
-        full_env.update({"PYTHONUNBUFFERED": "1", "PYTHONIOENCODING": "utf-8", "FORCE_COLOR": "0", "NO_COLOR": "1"})
+        full_env.update({"PYTHONUNBUFFERED": "1", "PYTHONIOENCODING": "utf-8", "FORCE_COLOR": "0", "NO_COLOR": "1",
+                         "TERM": "dumb", "PYTHON_BASIC_REPL": "1", "PYTHON_COLORS": "0"})
         # The full IDE's Android shim must not leak into programs the user runs.
         full_env.pop("NODE_OPTIONS", None)
         if env:
             full_env.update(env)
-        self.popen = subprocess.Popen(
-            argv,
-            cwd=cwd,
-            env=full_env,
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            start_new_session=True,
-        )
+        slave = None
+        if terminal:
+            # A real terminal, like running the program by hand: C programs show their prompts
+            # before waiting for input, Node programs can end, and "End input" (Ctrl+D) works.
+            try:
+                import pty
+                import termios
+
+                self.master, slave = pty.openpty()
+                attrs = termios.tcgetattr(slave)
+                attrs[1] &= ~termios.ONLCR   # keep "\n" as it is
+                attrs[3] &= ~termios.ECHO    # the page shows what was typed itself
+                termios.tcsetattr(slave, termios.TCSANOW, attrs)
+            except Exception:
+                if self.master is not None:
+                    os.close(self.master)
+                self.master, slave = None, None
+        try:
+            if slave is not None:
+                self.popen = subprocess.Popen(argv, cwd=cwd, env=full_env, stdin=slave, stdout=slave, stderr=slave, start_new_session=True)
+            else:
+                self.popen = subprocess.Popen(argv, cwd=cwd, env=full_env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                              stderr=subprocess.STDOUT, start_new_session=True)
+        except OSError:
+            if self.master is not None:
+                os.close(self.master)
+            raise
+        finally:
+            if slave is not None:
+                os.close(slave)
         threading.Thread(target=self._pump, daemon=True).start()
 
     def _append(self, text):
@@ -107,30 +134,31 @@ class Proc:
             self.cond.notify_all()
 
     def _pump(self):
-        fd = self.popen.stdout.fileno()
-        pending = b""
+        fd = self.master if self.master is not None else self.popen.stdout.fileno()
+        decoder = codecs.getincrementaldecoder("utf-8")("replace")
         while True:
             try:
                 data = os.read(fd, 65536)
-            except OSError:
+            except OSError:   # a terminal reports the program's exit this way
                 data = b""
             if not data:
                 break
-            pending += data
-            # Keep an incomplete UTF-8 character for the next read.
-            text = pending.decode("utf-8", errors="ignore")
-            cut = len(text.encode("utf-8"))
-            if len(pending) - cut > 3:  # really invalid bytes, not a split character
-                text = pending.decode("utf-8", errors="replace")
-                cut = len(pending)
-            pending = pending[cut:]
+            text = decoder.decode(data)
             if text:
                 self._append(text)
+        tail = decoder.decode(b"", final=True)
+        if tail:
+            self._append(tail)
         code = self.popen.wait()
         with self.cond:
             self.code = code
             self.done = True
             self.cond.notify_all()
+        if self.master is not None:
+            try:
+                os.close(self.master)
+            except OSError:
+                pass
 
     def read(self, start, wait):
         """Output from character position `start` on. Waits up to `wait` seconds for news."""
@@ -152,8 +180,21 @@ class Proc:
 
     def write(self, text):
         try:
-            self.popen.stdin.write(text.encode("utf-8"))
-            self.popen.stdin.flush()
+            if self.master is not None:
+                os.write(self.master, text.encode("utf-8"))
+            else:
+                self.popen.stdin.write(text.encode("utf-8"))
+                self.popen.stdin.flush()
+        except (OSError, ValueError):
+            pass
+
+    def end_input(self):
+        """Tell the program there is no more input (Ctrl+D)."""
+        try:
+            if self.master is not None:
+                os.write(self.master, b"\x04")
+            else:
+                self.popen.stdin.close()
         except (OSError, ValueError):
             pass
 
@@ -181,9 +222,9 @@ PROCS_LOCK = threading.Lock()
 NEXT_ID = [1]
 
 
-def start_proc(argv, cwd, title, env=None):
+def start_proc(argv, cwd, title, env=None, terminal=False):
     try:
-        proc = Proc(argv, cwd, title, env)
+        proc = Proc(argv, cwd, title, env, terminal)
     except OSError as error:
         raise ApiError("Could not start %s: %s" % (argv[0], error))
     with PROCS_LOCK:
@@ -195,6 +236,11 @@ def start_proc(argv, cwd, title, env=None):
         for key in finished[:-5]:
             del PROCS[key]
     return proc_id
+
+
+def running_procs():
+    with PROCS_LOCK:
+        return [{"id": key, "title": proc.title} for key, proc in PROCS.items() if not proc.done]
 
 
 def get_proc(proc_id):
@@ -221,24 +267,24 @@ def runner_for(full):
     ext = os.path.splitext(full)[1].lower()
     name = os.path.basename(full)
     if ext == ".py":
-        return [sys.executable, "-u", name]
+        return [sys.executable, "-u", "./" + name]
     if ext in (".js", ".mjs", ".cjs"):
         node = which("node", "nodejs")
         if not node:
             raise ApiError("Node.js is not installed. " + ("In Termux run: pkg install nodejs-lts" if IS_TERMUX else "Install Node.js first."))
-        return [node, name]
+        return [node, "./" + name]
     if ext in (".sh", ".bash"):
-        return [which("bash", "sh") or "sh", name]
+        return [which("bash", "sh") or "sh", "./" + name]
     if ext == ".c":
         compiler = which("clang", "gcc", "cc")
         if not compiler:
             raise ApiError("No C compiler. " + ("In Termux run: pkg install clang" if IS_TERMUX else "Install gcc or clang first."))
-        return ["sh", "-c", '"$0" "$1" -o ./.a.out && ./.a.out; code=$?; rm -f ./.a.out; exit $code', compiler, name]
+        return ["sh", "-c", '"$0" "$1" -o ./.a.out && ./.a.out; code=$?; rm -f ./.a.out; exit $code', compiler, "./" + name]
     if ext in (".cpp", ".cc", ".cxx"):
         compiler = which("clang++", "g++", "c++")
         if not compiler:
             raise ApiError("No C++ compiler. " + ("In Termux run: pkg install clang" if IS_TERMUX else "Install g++ or clang first."))
-        return ["sh", "-c", '"$0" "$1" -o ./.a.out && ./.a.out; code=$?; rm -f ./.a.out; exit $code', compiler, name]
+        return ["sh", "-c", '"$0" "$1" -o ./.a.out && ./.a.out; code=$?; rm -f ./.a.out; exit $code', compiler, "./" + name]
     raise ApiError("PocketCode Lite cannot run %s files. It runs .py, .js, .sh, .c, .cpp, .sql and opens .html in the browser." % (ext or "these"))
 
 
@@ -277,6 +323,9 @@ def run_sql(full, text):
     # Autocommit: each statement is saved at once, and BEGIN / COMMIT / ROLLBACK in the file
     # behave exactly as written.
     connection = sqlite3.connect(database, timeout=5, isolation_level=None)
+    # A query that would run for minutes (a forgotten join condition) is stopped.
+    deadline = time.time() + SQL_SECONDS
+    connection.set_progress_handler(lambda: 1 if time.time() > deadline else 0, 20000)
     try:
         for statement in split_sql(text):
             bare = strip_sql_comments(statement)
@@ -303,7 +352,10 @@ def run_sql(full, text):
                         message = "OK, %d row%s changed" % (cursor.rowcount, "" if cursor.rowcount == 1 else "s")
                     results.append({"sql": bare, "message": message})
             except sqlite3.Error as error:
-                results.append({"sql": bare, "error": str(error)})
+                message = str(error)
+                if time.time() > deadline:
+                    message = "Stopped: the statement ran longer than %d seconds." % SQL_SECONDS
+                results.append({"sql": bare, "error": message})
                 break  # like the sqlite3 program with -bail: later statements would only add noise
     finally:
         try:
@@ -320,6 +372,8 @@ def cell_text(value):
         return None
     if isinstance(value, bytes):
         return "<%d bytes>" % len(value)
+    if isinstance(value, float) and not math.isfinite(value):
+        return str(value)   # Infinity and NaN are not valid JSON numbers
     return value if isinstance(value, (int, float)) else str(value)
 
 
@@ -391,11 +445,11 @@ def console(kind, command, relative):
     if not os.path.isdir(cwd):
         cwd = ROOT
     if kind == "python":
-        return start_proc([sys.executable, "-u", "-i", "-q"], cwd, "Python console")
+        return start_proc([sys.executable, "-u", "-i", "-q"], cwd, "Python console", terminal=True)
     command = command.strip()
     if not command:
         raise ApiError("Type a command.")
-    return start_proc([which("bash", "sh") or "sh", "-c", command], cwd, command)
+    return start_proc([which("bash", "sh") or "sh", "-c", command], cwd, command, terminal=True)
 
 
 def upload(relative, encoded):
@@ -404,8 +458,11 @@ def upload(relative, encoded):
 
     check_new_name(relative)
     full = safe_path(relative)
-    if os.path.isdir(full):
-        raise ApiError("A folder with that name already exists.")
+    stem, ext = os.path.splitext(full)
+    number = 1
+    while os.path.lexists(full):   # never replace a file that is already there
+        full = "%s (%d)%s" % (stem, number, ext)
+        number += 1
     try:
         data = base64.b64decode(encoded, validate=True)
     except (binascii.Error, ValueError):
@@ -589,22 +646,59 @@ def read_file(relative):
         data = handle.read()
     if b"\0" in data[:8000]:
         raise ApiError("That is not a text file.")
-    return {"path": rel(full), "text": data.decode("utf-8", errors="replace")}
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError:
+        # Editing would silently damage every character that is not UTF-8.
+        raise ApiError("That file is not UTF-8 text, so it cannot be edited here without damaging it.")
+    crlf = "\r\n" in text
+    return {"path": rel(full), "text": text.replace("\r\n", "\n") if crlf else text, "crlf": crlf}
 
 
-def write_file(relative, text):
+WRITE_LOCK = threading.Lock()
+
+
+def write_file(relative, text, crlf=False):
     full = safe_path(relative)
     if full == ROOT or os.path.isdir(full):
         raise ApiError("That is a folder.")
-    if len(text.encode("utf-8")) > MAX_FILE:
+    if crlf:
+        text = text.replace("\r\n", "\n").replace("\n", "\r\n")   # keep Windows line endings
+    data = text.encode("utf-8")
+    if len(data) > MAX_FILE:
         raise ApiError("That file is too large to save here (over 2 MB).")
-    os.makedirs(os.path.dirname(full), exist_ok=True)
-    temporary = full + ".pocketcode-tmp"
-    with open(temporary, "w", encoding="utf-8", newline="") as handle:
-        handle.write(text)
-    os.replace(temporary, full)
+    folder = os.path.dirname(full)
+    # One save at a time, each through its own temporary file: two saves of the same file
+    # (autosave and Run, a double tap) can never mix their contents.
+    with WRITE_LOCK:
+        os.makedirs(folder, exist_ok=True)
+        handle, temporary = tempfile.mkstemp(prefix=".pocketcode-", suffix=".tmp", dir=folder)
+        try:
+            with os.fdopen(handle, "wb") as out:
+                out.write(data)
+            try:
+                shutil.copymode(full, temporary)   # an executable script stays executable
+            except OSError:
+                os.chmod(temporary, 0o644)
+            os.replace(temporary, full)
+        except BaseException:
+            try:
+                os.remove(temporary)
+            except OSError:
+                pass
+            raise
     bump_version()
     return {"path": rel(full)}
+
+
+def entry_path(relative):
+    """Path of an entry itself: only its folder is resolved, so a link is handled as a link
+    (deleting it removes the link, not what it points to)."""
+    relative = (relative or "").replace("\\", "/").strip("/")
+    name = os.path.basename(relative)
+    if not name or name in (".", ".."):
+        raise ApiError("No such file.", 404)
+    return os.path.join(safe_path(os.path.dirname(relative)), name)
 
 
 def check_new_name(relative):
@@ -628,19 +722,21 @@ def create(relative, is_dir):
 
 def rename(source, target):
     check_new_name(target)
-    old, new = safe_path(source), safe_path(target)
-    if old == ROOT or not os.path.exists(old):
+    old, new = entry_path(source), entry_path(target)
+    if not os.path.lexists(old):
         raise ApiError("No such file.", 404)
-    if os.path.exists(new):
+    if os.path.lexists(new):
         raise ApiError("Something with that name already exists.")
+    if (new + os.sep).startswith(old + os.sep):
+        raise ApiError("A folder cannot be moved into itself.")
     os.makedirs(os.path.dirname(new), exist_ok=True)
     os.rename(old, new)
-    return {"path": rel(new)}
+    return {"path": os.path.relpath(new, ROOT).replace(os.sep, "/")}
 
 
 def delete(relative):
-    full = safe_path(relative)
-    if full == ROOT or not os.path.lexists(full):
+    full = entry_path(relative)
+    if not os.path.lexists(full):
         raise ApiError("No such file.", 404)
     if os.path.isdir(full) and not os.path.islink(full):
         shutil.rmtree(full)
@@ -655,6 +751,16 @@ def delete(relative):
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     server_version = "PocketCodeLite"
+    # The editor must not be shown inside another site's page (clickjacking), and other sites
+    # must not load its files as scripts or images.
+    extra_headers = (
+        ("X-Frame-Options", "DENY"),
+        ("Content-Security-Policy", "frame-ancestors 'none'"),
+        ("Cross-Origin-Resource-Policy", "same-origin"),
+    )
+
+    def cross_site(self):
+        return (self.headers.get("Sec-Fetch-Site") or "").lower() == "cross-site"
 
     def log_message(self, *arguments):  # quiet
         pass
@@ -678,6 +784,8 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
+        for key, value in self.extra_headers:
+            self.send_header(key, value)
         if self.close_connection:
             self.send_header("Connection", "close")
         for key, value in (extra or {}).items():
@@ -755,6 +863,8 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_header("Content-Length", "0")
                 self.end_headers()
             elif path.startswith("/download/"):
+                if self.cross_site():
+                    raise ApiError("Forbidden.", 403)
                 self.send_file(safe_path(path[len("/download/"):]), download=True)
             elif path.startswith("/api/"):
                 if not self.same_origin() or self.headers.get("X-PocketCode") != "1":
@@ -778,6 +888,10 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json(self.api_post(unquote(urlparse(self.path).path), self.body_json()))
         except ApiError as error:
             self.send_json({"error": str(error)}, error.status)
+        except OSError as error:
+            if isinstance(error, (BrokenPipeError, ConnectionResetError)):
+                return
+            self.send_json({"error": "That did not work: %s" % (error.strerror or error)}, 400)
         except (BrokenPipeError, ConnectionResetError):
             pass
         except Exception as error:
@@ -803,13 +917,15 @@ class Handler(BaseHTTPRequestHandler):
             return proc.read(int(query.get("from", "0") or 0), min(float(query.get("wait", "15") or 15), 25))
         if path == "/api/packages":
             return {"packages": list_packages()}
+        if path == "/api/procs":
+            return {"running": running_procs()}
         if path == "/api/db":
             return browse_db(query.get("path", ""), query.get("table", ""))
         raise ApiError("Not found.", 404)
 
     def api_post(self, path, data):
         if path == "/api/file":
-            return write_file(str(data.get("path", "")), str(data.get("text", "")))
+            return write_file(str(data.get("path", "")), str(data.get("text", "")), bool(data.get("crlf")))
         if path == "/api/new":
             return create(str(data.get("path", "")), bool(data.get("dir")))
         if path == "/api/rename":
@@ -819,7 +935,7 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/run":
             relative = str(data.get("path", ""))
             if "text" in data:
-                write_file(relative, str(data["text"]))
+                write_file(relative, str(data["text"]), bool(data.get("crlf")))
             full = safe_path(relative)
             if not os.path.isfile(full):
                 raise ApiError("No such file.", 404)
@@ -829,9 +945,13 @@ class Handler(BaseHTTPRequestHandler):
             if ext == ".sql":
                 with open(full, encoding="utf-8", errors="replace") as handle:
                     return {"sql": run_sql(full, handle.read())}
-            return {"id": start_proc(runner_for(full), os.path.dirname(full), os.path.basename(full))}
+            return {"id": start_proc(runner_for(full), os.path.dirname(full), os.path.basename(full), terminal=True)}
         if path == "/api/stdin":
-            get_proc(data.get("id", "")).write(str(data.get("text", "")))
+            proc = get_proc(data.get("id", ""))
+            if data.get("eof"):
+                proc.end_input()
+            else:
+                proc.write(str(data.get("text", "")))
             return {}
         if path == "/api/kill":
             get_proc(data.get("id", "")).kill()
@@ -866,12 +986,15 @@ class PreviewHandler(Handler):
     fetch(), modules and storage normally, but cannot call the editor's API on the main port.
     """
 
+    extra_headers = ()
+
     def do_POST(self):
         self.send_json({"error": "The preview only serves files."}, 405)
 
     def do_GET(self):
         try:
-            if not self.allowed_host():
+            # Other web sites may not pull project files in as scripts, styles or images.
+            if not self.allowed_host() or self.cross_site():
                 raise ApiError("Forbidden.", 403)
             url = urlparse(self.path)
             path = unquote(url.path)

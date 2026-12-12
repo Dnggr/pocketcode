@@ -104,7 +104,19 @@ public class MainActivity extends Activity {
         if (ideShown) {
             final int mine = attempt;
             io.execute(() -> {
-                if (!isHealthy()) {
+                // One missed answer on a busy phone is not a dead server: ask three times.
+                boolean healthy = false;
+                for (int i = 0; i < 3 && !healthy; i++) {
+                    healthy = isHealthy();
+                    if (!healthy && i < 2) {
+                        try {
+                            Thread.sleep(700);
+                        } catch (InterruptedException e) {
+                            return;
+                        }
+                    }
+                }
+                if (!healthy) {
                     main.post(() -> {
                         if (mine == attempt) {
                             start();
