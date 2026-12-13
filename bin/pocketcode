@@ -238,12 +238,23 @@ cmd_update() {
     echo "            then: bash ~/pocketcode/installer/install-$([ "$IS_TERMUX" -eq 1 ] && echo termux || echo linux).sh"
     return 1
   fi
+  local before after count
+  before=$(git -C "$repo" rev-parse HEAD 2>/dev/null || echo "")
   if ! git -C "$repo" pull --ff-only; then
     echo "[FAIL] git pull in $repo did not work (changed files there, or no internet)."
     echo "       fix: cd $repo && git status"
     return 1
   fi
   echo "[ OK ] Downloaded the latest PocketCode"
+  after=$(git -C "$repo" rev-parse HEAD 2>/dev/null || echo "")
+  if [ -n "$before" ] && [ "$before" != "$after" ]; then
+    count=$(git -C "$repo" rev-list --count "$before..$after")
+    echo "What's new:"
+    git -C "$repo" log --format='  - %s' -n 15 "$before..$after"
+    if [ "$count" -gt 15 ]; then echo "  and $((count - 15)) more"; fi
+  else
+    echo "Nothing new since your last update."
+  fi
   if [ "$IS_TERMUX" -eq 1 ]; then installer="$repo/installer/install-termux.sh"; else installer="$repo/installer/install-linux.sh"; fi
   # The installer also restarts PocketCode when it is running, to load the new version.
   bash "$installer"
