@@ -124,7 +124,9 @@
         light: light,
         welcomed: true,
         args: runArgs,
-        command: lastCommand
+        command: lastCommand,
+        hints: hintsShown,
+        places: places
       }));
     } catch (e) { /* storage full or blocked: not important */ }
   }
@@ -148,6 +150,7 @@
 
   var fontSize = saved.fontSize || 14;
   var light = !!saved.light, runArgs = saved.args || {};
+  var hintsShown = saved.hints || {}, places = saved.places || {};
   function applyTheme() {
     document.documentElement.classList.toggle("light", light);
     var meta = document.querySelector('meta[name="theme-color"]');
@@ -276,6 +279,23 @@
     setTimeout(function () { cm.refresh(); }, 0);
   }
 
+  // Where each file was left (cursor and scroll), kept for the next time it is opened.
+  var placeTimer = 0;
+  function notePlace() {
+    clearTimeout(placeTimer);
+    placeTimer = setTimeout(function () {
+      if (!active) { return; }
+      var at = cm.getCursor();
+      delete places[active.path];   // re-added last: the oldest entries come first
+      places[active.path] = { line: at.line, ch: at.ch, top: Math.round(cm.getScrollInfo().top) };
+      var keys = Object.keys(places);
+      while (keys.length > 100) { delete places[keys.shift()]; }
+      remember();
+    }, 500);
+  }
+  cm.on("cursorActivity", notePlace);
+  cm.on("scroll", notePlace);
+
   function jumpTo(path, line, column) {
     return openFile(path).then(function (tab) {
       if (!tab) { return; }
@@ -326,6 +346,11 @@
       var again = tabs.filter(function (t) { return t.path === file.path; })[0];
       if (again) { activate(again); return again; }
       var tab = { path: file.path, saved: file.text, doc: CodeMirror.Doc(file.text, MODES[extOf(file.path)] || null), timer: 0, crlf: !!file.crlf, stamp: file.stamp || "" };
+      var place = places[file.path];
+      if (place) {   // where this file was left; setCursor keeps it inside a file that got shorter
+        tab.doc.setCursor({ line: place.line, ch: place.ch });
+        tab.doc.scrollTop = place.top || 0;
+      }
       tab.doc.on("change", function () {
         markDirty(tab);
         clearTimeout(tab.timer);
@@ -1938,12 +1963,23 @@
       else { body.appendChild(el("div", block.type === "tip" ? "lab-tip" : "lab-p", block.text.replace(/`/g, ""))); }
     });
     body.appendChild(el("div", "note", lab.tests.length + " test" + (lab.tests.length === 1 ? "" : "s") + ". Tap Check to run them."));
-    lab.hints.forEach(function (hint, i) {
-      var box = el("details", "lab-tip");
-      box.appendChild(el("summary", "", "Hint " + (i + 1)));
-      box.appendChild(el("div", "", hint));
-      body.appendChild(box);
-    });
+    // Hints come one at a time; how many were opened is kept per lab.
+    var hintBox = el("div", "lab-hints");
+    body.appendChild(hintBox);
+    (function showHints() {
+      hintBox.textContent = "";
+      var shown = Math.min(hintsShown[id] || 0, lab.hints.length);
+      lab.hints.slice(0, shown).forEach(function (hint, i) {
+        hintBox.appendChild(el("div", "lab-tip", "Hint " + (i + 1) + ": " + hint));
+      });
+      if (shown < lab.hints.length) {
+        hintBox.appendChild(labButton("Show a hint (" + (shown + 1) + " of " + lab.hints.length + ")", false, function () {
+          hintsShown[id] = shown + 1;
+          remember();
+          showHints();
+        }));
+      }
+    })();
     var row = el("div", "lab-done");
     row.appendChild(labButton("Open on PocketLearn", false, function () { backToLearn(id, false); }));
     body.appendChild(row);

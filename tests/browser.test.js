@@ -100,6 +100,60 @@ test("lab: arguments with spaces reach the program unchanged", async (h) => {
   await waitOutput(h, "['a b', \"it's\"]");
 });
 
+test("lab: hints open one at a time", async (h) => {
+  await openLab(h, "t-hello");
+  const hint1 = h.page.getByText("Use print.");
+  const hint2 = h.page.getByText("Use an f-string.");
+  assert.ok(!(await hint1.isVisible()), "hint 1 shown before asking");
+  await h.page.getByRole("button", { name: "Show a hint (1 of 2)" }).tap();
+  assert.ok(await hint1.isVisible(), "hint 1 not shown");
+  assert.ok(!(await hint2.isVisible()), "hint 2 shown too early");
+  await h.page.getByRole("button", { name: "Show a hint (2 of 2)" }).tap();
+  assert.ok(await hint2.isVisible(), "hint 2 not shown");
+  assert.strictEqual(await h.page.getByRole("button", { name: /Show a hint/ }).count(), 0);
+  await load(h);
+  await h.page.waitForSelector("#lab-bar:not([hidden])");
+  await h.page.tap("#lab-task");
+  assert.ok(await hint1.isVisible() && await hint2.isVisible(), "hints forgotten after reload");
+});
+
+// ---------------------------------------------------------------- files
+const fs = require("fs");
+const path = require("path");
+async function openOnly(h, file) {
+  await load(h);
+  await h.page.evaluate((f) => localStorage.setItem("pocketcode-lite", JSON.stringify(
+    Object.assign(JSON.parse(localStorage.getItem("pocketcode-lite") || "{}"), { tabs: [f], active: f, welcomed: true }))), file);
+  await load(h);
+  await h.page.waitForFunction((f) => document.querySelector("#tabs").innerText.includes(f), file);
+}
+const cmCall = (h, fn) => h.page.evaluate(fn);
+
+test("files: cursor and scroll come back", async (h) => {
+  fs.writeFileSync(path.join(h.root, "long.py"), Array.from({ length: 200 }, (_, i) => "x" + i + " = " + i).join("\n") + "\n");
+  await openOnly(h, "long.py");
+  await cmCall(h, () => { const cm = document.querySelector(".CodeMirror").CodeMirror; cm.setCursor({ line: 149, ch: 3 }); cm.scrollIntoView({ line: 149, ch: 3 }); });
+  await h.page.waitForTimeout(800);
+  await load(h);
+  await h.page.waitForTimeout(300);
+  const at = await cmCall(h, () => { const cm = document.querySelector(".CodeMirror").CodeMirror; return { c: cm.getCursor(), top: cm.getScrollInfo().top }; });
+  assert.deepStrictEqual({ line: at.c.line, ch: at.c.ch }, { line: 149, ch: 3 });
+  assert.ok(at.top > 0, "scroll not restored");
+});
+
+test("files: remembered place past the end is safe", async (h) => {
+  const file = path.join(h.root, "long.py");
+  fs.writeFileSync(file, Array.from({ length: 200 }, (_, i) => "y = " + i).join("\n") + "\n");
+  await openOnly(h, "long.py");
+  await cmCall(h, () => document.querySelector(".CodeMirror").CodeMirror.setCursor({ line: 149, ch: 3 }));
+  await h.page.waitForTimeout(800);
+  fs.writeFileSync(file, "a = 1\nb = 2\nc = 3\n");
+  await load(h);
+  await h.page.waitForTimeout(300);
+  const line = await cmCall(h, () => document.querySelector(".CodeMirror").CodeMirror.getCursor().line);
+  assert.ok(line <= 3, "cursor on line " + line);
+});
+
 // ---------------------------------------------------------------- runner
 (async () => {
   const filter = process.argv[2] || "";
