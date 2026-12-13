@@ -298,3 +298,9 @@ html.light .tool, html.light .set-row { border-color: var(--line); }
 #out-body .diff-line.bad { background: rgba(229, 83, 75, .18); }
 #out-body .diff-no { flex: none; min-width: 1.6em; text-align: right; color: var(--dim); }
 @media (min-width: 600px) { #out-body .lab-diff { display: grid; grid-template-columns: 1fr 1fr; gap: 0 12px; } #out-body .diff-message { grid-column: 1 / -1; } }
+/* Help */
+#out-body .help-section { margin: 6px 0; padding: 4px 10px; border-radius: 8px; background: var(--raised); }
+#out-body .help-section summary { padding: 8px 0; font-weight: 600; cursor: pointer; }
+#out-body .help-p { margin: 6px 0; line-height: 1.45; }
+#out-body .help-cmd { display: flex; align-items: center; gap: 6px; margin: 6px 0; }
+#out-body .help-cmd code { flex: 1; min-width: 0; padding: 8px; border-radius: 6px; background: var(--bg); font-family: ui-monospace, "Roboto Mono", Menlo, Consolas, monospace; font-size: 13px; word-break: break-all; }

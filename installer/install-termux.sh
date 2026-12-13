@@ -85,6 +85,8 @@ install_files() {
   # A fresh copy each time, so files removed from PocketCode do not linger.
   rm -rf "$SHARE/lite.new" "$SHARE/samples.new"
   cp -R "$REPO/lite" "$SHARE/lite.new"
+  # Which PocketCode this is, for the editor's Help (the copy has no .git to ask).
+  git -C "$REPO" log -1 --format='%h %cs' >"$SHARE/lite.new/VERSION" 2>/dev/null || rm -f "$SHARE/lite.new/VERSION"
   cp -R "$REPO/samples" "$SHARE/samples.new"
   rm -rf "$SHARE/lite" "$SHARE/samples"
   mv "$SHARE/lite.new" "$SHARE/lite"

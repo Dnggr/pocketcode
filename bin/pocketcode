@@ -389,6 +389,12 @@ Usage: pocketcode <command>
   doctor      Check Python, the languages and the editor (PASS/FAIL with the fix)
   selftest    Run every language through the editor on this device and report PASS/FAIL
   remove-ide  Delete the full IDE that older PocketCode versions installed (frees about 500 MB)
+
+Common tasks:
+  Update to the newest version:   pocketcode update
+  The editor does not load:       pocketcode restart, then pocketcode doctor
+  Ask someone for help:           pocketcode selftest, and paste the whole report
+  More help, inside the editor:   settings (top right) -> Help
 USAGE
 }
 

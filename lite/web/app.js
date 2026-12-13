@@ -1288,7 +1288,7 @@
         if (window.PocketCodeClipboard || !window.open(address, "_blank")) { location.href = address; }
       }],
       ["zip", "Back up all files", "Save all projects to the phone as a .zip", function () { location.href = "/zip/"; }],
-      ["?", "Help", "What every button does", showHelp]
+      ["?", "Help", "Update, start, fix problems, what each button does", showHelp]
     ];
     // On small phones these two buttons are not in the top bar (see app.css).
     if (window.matchMedia && window.matchMedia("(max-width: 419px)").matches) {
@@ -1741,12 +1741,75 @@
     });
     showOutput(true);
   }
+  // Help: how to update, start, fix and install PocketCode (commands are typed in Termux), then
+  // what each button does. A command the editor can safely run itself gets Run here; update,
+  // start, stop and restart do not, because they stop or replace the editor running them.
+  var SAFE_HERE = { "pocketcode status": 1, "pocketcode doctor": 1, "pocketcode selftest": 1 };
+  function helpCommand(command) {
+    var row = el("div", "help-cmd");
+    row.appendChild(el("code", "", command));
+    var copy = el("button", "small", "Copy");
+    copy.type = "button";
+    copy.addEventListener("click", function () { copyText(command); });
+    row.appendChild(copy);
+    if (SAFE_HERE[command]) {
+      var here = el("button", "small primary", "Run here");
+      here.type = "button";
+      here.addEventListener("click", function () { startConsole("shell", command); });
+      row.appendChild(here);
+    }
+    return row;
+  }
+  function helpSection(title, open, parts) {
+    var box = el("details", "help-section");
+    box.open = open;
+    box.appendChild(el("summary", "", title));
+    parts.forEach(function (part) {
+      box.appendChild(typeof part === "string" ? el("p", "help-p", part) : part);
+    });
+    return box;
+  }
   function showHelp() {
     if (running || starting) { toast("Stop the running program first."); return; }
     clearOutput();
     $("out-title").textContent = "Help";
     setStatus("");
-    var lines = HELP.concat([
+    var where = info.termux ? "Termux" : "a terminal";
+    var body = $("out-body");
+    body.appendChild(helpSection("Update PocketCode", true, [
+      "Type this in " + where + ". It downloads the newest PocketCode, lists what is new and restarts the editor. Reload this page afterwards.",
+      helpCommand("pocketcode update"),
+      "Version: " + (info.version || "unknown")
+    ]));
+    body.appendChild(helpSection("Start, stop, restart", false, [
+      info.termux ? "The PocketCode app starts the editor for you. If the page does not load, type these in Termux." : "Type these in a terminal.",
+      helpCommand("pocketcode start"), helpCommand("pocketcode stop"), helpCommand("pocketcode restart"), helpCommand("pocketcode status")
+    ]));
+    body.appendChild(helpSection("Something is wrong", false, [
+      "Doctor checks Python, the languages and the editor: every line is PASS or FAIL, and a FAIL says how to fix it.",
+      helpCommand("pocketcode doctor"),
+      "Selftest runs every language through this editor. Paste its report when you ask someone for help.",
+      helpCommand("pocketcode selftest"),
+      "The editor's log is ~/.local/state/pocketcode/lite.log"
+    ]));
+    body.appendChild(helpSection("First install", false, info.termux ? [
+      "On a new phone: install Termux from F-Droid (not the Play Store), open it and type these one by one.",
+      helpCommand("pkg update -y && pkg install -y git"),
+      helpCommand("git clone https://github.com/dnggr/pocketcode.git"),
+      helpCommand("bash pocketcode/installer/install-termux.sh"),
+      helpCommand("pocketcode start")
+    ] : [
+      "On Debian or Ubuntu (Windows: inside WSL2):",
+      helpCommand("git clone https://github.com/dnggr/pocketcode.git"),
+      helpCommand("bash pocketcode/installer/install-linux.sh"),
+      helpCommand("pocketcode start")
+    ]));
+    body.appendChild(helpSection("The app and Pocket Labs", false, [
+      "The PocketCode app gives the editor its own icon. Download it here, then open the file to install it:",
+      helpCommand("https://github.com/dnggr/pocketcode/releases/download/apk-latest/pocketcode-launcher.apk"),
+      "Pocket Labs: open a lab on PocketLearn and tap Open in PocketCode. Tap Check to run the tests. When they all pass, tap Back to PocketLearn to save it and get the next lab."
+    ]));
+    var rows = HELP.concat([
       ["\u270E", "First key of the bottom row: snippets, copy, paste, duplicate or move lines, go to a line."],
       ["\u21E5 \u21E4", "Indent and unindent. \u21E5 also accepts the highlighted suggestion."],
       ["Line numbers", "Tap one to select that line."],
@@ -1754,13 +1817,13 @@
       [".sql", "Runs on a SQLite database file next to it with the same name. Select part of the file to run only that part. The + table key builds a CREATE TABLE for you."],
       [".html", "Opens in your browser. Keep that tab: it reloads by itself when you change the file."],
       ["Your files", info.root]
-    ]);
-    lines.forEach(function (line) {
+    ]).map(function (line) {
       var row = el("div", "help-row");
       row.appendChild(el("span", "help-key", line[0]));
       row.appendChild(el("span", "help-text", line[1]));
-      $("out-body").appendChild(row);
+      return row;
     });
+    body.appendChild(helpSection("What the buttons do", false, rows));
     $("output").classList.add("tall");
     showOutput(true);
   }

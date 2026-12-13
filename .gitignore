@@ -7,3 +7,4 @@ dump.rdb
 practice_db.json
 __pycache__/
 *.pyc
+lite/VERSION

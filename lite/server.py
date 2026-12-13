@@ -36,6 +36,25 @@ from urllib.parse import parse_qs, quote, unquote, urlparse
 
 HERE = os.path.dirname(os.path.realpath(__file__))
 WEB = os.path.join(HERE, "web")
+
+
+def installed_version():
+    """'<commit> <date>' of this PocketCode: the VERSION file the installer writes next to this
+    file, or git when running from the source folder, or "" when neither says."""
+    try:
+        with open(os.path.join(HERE, "VERSION"), encoding="utf-8") as handle:
+            return handle.read().strip()
+    except OSError:
+        pass
+    try:
+        found = subprocess.run(["git", "-C", os.path.dirname(HERE), "log", "-1", "--format=%h %cs"],
+                               capture_output=True, text=True, timeout=5)
+        return found.stdout.strip() if found.returncode == 0 else ""
+    except (OSError, subprocess.SubprocessError):
+        return ""
+
+
+POCKETCODE_VERSION = installed_version()
 IS_TERMUX = "TERMUX_VERSION" in os.environ or os.path.isdir("/data/data/com.termux/files/usr")
 if IS_TERMUX and not os.path.isdir(os.environ.get("TMPDIR", "")):
     # Android has no /tmp. Without TMPDIR (possible when the app starts PocketCode), backups,
@@ -1530,6 +1549,7 @@ class Handler(BaseHTTPRequestHandler):
                 "stdlib": sorted(n for n in getattr(sys, "stdlib_module_names", ()) if not n.startswith("_")),
                 "previewPort": PREVIEW_PORT,
                 "learnUrl": LEARN_URL,
+                "version": POCKETCODE_VERSION,
             }
         if path == "/api/search":
             return search(query.get("q", ""))

@@ -154,6 +154,27 @@ test("files: remembered place past the end is safe", async (h) => {
   assert.ok(line <= 3, "cursor on line " + line);
 });
 
+// ---------------------------------------------------------------- help
+test("help: commands with Copy and Run here", async (h) => {
+  await load(h);
+  await h.page.tap("#btn-settings");
+  await h.page.locator("#tool-list .tool", { hasText: "Help" }).tap();
+  const text = await outputText(h);
+  for (const heading of ["Update PocketCode", "Start, stop, restart", "Something is wrong", "First install", "The app and Pocket Labs", "What the buttons do"]) {
+    assert.ok(text.includes(heading), "missing section " + heading);
+  }
+  assert.ok(/Version: \S+/.test(text), "no version line");
+  const update = h.page.locator(".help-cmd", { hasText: "pocketcode update" });
+  assert.strictEqual(await update.locator("button", { hasText: "Copy" }).count(), 1);
+  assert.strictEqual(await update.locator("button", { hasText: "Run here" }).count(), 0);
+  for (const never of ["pocketcode stop", "pocketcode restart", "pocketcode start"]) {
+    assert.strictEqual(await h.page.locator(".help-cmd", { hasText: never }).locator("button", { hasText: "Run here" }).count(), 0, never);
+  }
+  await h.page.locator("summary", { hasText: "Something is wrong" }).tap();
+  await h.page.locator(".help-cmd", { hasText: "pocketcode doctor" }).locator("button", { hasText: "Run here" }).tap();
+  await h.page.waitForFunction(() => /PASS|FAIL/.test(document.querySelector("#out-body").innerText), null, { timeout: 30000 });
+});
+
 // ---------------------------------------------------------------- runner
 (async () => {
   const filter = process.argv[2] || "";
