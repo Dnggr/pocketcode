@@ -1253,6 +1253,11 @@
       ["zip", "Back up all files", "Save all projects to the phone as a .zip", function () { location.href = "/zip/"; }],
       ["?", "Help", "What every button does", showHelp]
     ];
+    // On small phones these two buttons are not in the top bar (see app.css).
+    if (window.matchMedia && window.matchMedia("(max-width: 419px)").matches) {
+      list.unshift(["+", "New file", "Pick a language and a name", function () { newItem(false); }],
+        [">_", "Output", "Show the last program's output", function () { showOutput(true); }]);
+    }
     return list;
   }
   function openSettings() {
