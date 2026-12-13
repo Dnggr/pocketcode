@@ -504,6 +504,7 @@ LAB_FILE = re.compile(r"^[A-Za-z0-9_-]{1,40}\.(py|js|c|cpp|sh|sql|html|css)$")
 LAB_FOLDER = "labs"
 LAB_SECONDS = 10      # longest one test may run
 LAB_MAX_BYTES = 256 * 1024
+LAB_MAX_OUTPUT = 1024 * 1024   # output read per test
 
 
 def lab_folder(lab_id):
@@ -645,18 +646,49 @@ def lab_command(full):
 def run_lab_test(command, cwd, test):
     env = dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONUNBUFFERED="1", NO_COLOR="1", TERM="dumb")
     env.pop("NODE_OPTIONS", None)
-    try:
-        done = subprocess.run(command + test["args"], cwd=cwd, input=test["stdin"], capture_output=True, text=True,
-                              errors="replace", timeout=LAB_SECONDS, env=env, start_new_session=True)
-    except subprocess.TimeoutExpired:
-        return {"pass": False, "got": "", "note": "Still running after %d seconds. Is there a loop that never ends, or an input() too many?" % LAB_SECONDS}
-    got = done.stdout[:20000]
-    passed = output_lines(done.stdout) == output_lines(test["stdout"])
+    # Read at most LAB_MAX_OUTPUT bytes: a loop that prints forever must not fill a small phone's memory.
+    with tempfile.TemporaryFile() as err:
+        proc = subprocess.Popen(command + test["args"], cwd=cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                stderr=err, env=env, start_new_session=True)
+        try:
+            proc.stdin.write(test["stdin"].encode("utf-8"))
+            proc.stdin.close()
+        except OSError:
+            pass   # the program ended or closed its input without reading it all
+        out, problem = bytearray(), ""
+        deadline = time.time() + LAB_SECONDS
+        while True:
+            left = deadline - time.time()
+            if left <= 0:
+                problem = "Still running after %d seconds. Is there a loop that never ends, or an input() too many?" % LAB_SECONDS
+                break
+            if not select.select([proc.stdout], [], [], min(left, 0.5))[0]:
+                continue
+            chunk = os.read(proc.stdout.fileno(), 65536)
+            if not chunk:
+                break
+            out += chunk
+            if len(out) > LAB_MAX_OUTPUT:
+                problem = "The program printed far more than expected. Is there a loop that never ends?"
+                break
+        if problem:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except OSError:
+                pass
+        proc.stdout.close()
+        code = proc.wait()
+        err.seek(0)
+        stderr = err.read(LAB_MAX_OUTPUT).decode("utf-8", "replace")
+    text = out.decode("utf-8", "replace")
+    if problem:
+        return {"pass": False, "got": text[:2000], "note": problem}
+    passed = output_lines(text) == output_lines(test["stdout"])
     note = ""
-    if done.returncode != 0:
+    if code != 0:
         passed = False
-        note = (done.stderr.strip()[-1500:] or "The program ended with error code %d." % done.returncode)
-    return {"pass": passed, "got": got, "note": note}
+        note = stderr.strip()[-1500:] or "The program ended with error code %d." % code
+    return {"pass": passed, "got": text[:20000], "note": note}
 
 
 def sql_lab_test(text, test):
