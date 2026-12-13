@@ -25,6 +25,14 @@ on a real phone; this round makes the lab loop smoother and fixes rough edges se
    browser storage as open tabs) and restored when the file is opened again — labs included.
 5. **`pocketcode update` says what is new.** After a successful pull it prints the subjects of the
    new commits (up to 15, then "and N more"), or "Already up to date" when there were none.
+6. **Help inside the editor.** ⚙ → **Help** opens a panel with short sections: Update PocketCode,
+   Start / stop / restart, Something is wrong (doctor, selftest, where the log is), First install
+   (Termux steps), the app (APK) and Pocket Labs. Each command is shown in a box with a **Copy**
+   button, because they are typed in Termux, not in the editor. Where the editor can do it itself
+   (run a shell command via ⚙ → Run a command), a **Run here** button runs it — but not for `update`,
+   `stop` or `restart`, which would stop the editor mid-command; those say "type this in Termux".
+   The panel shows the installed version (commit and date) so "am I up to date?" has an answer.
+   `pocketcode help` in the terminal gets the same sections in plain text.
 
 ## Approaches considered
 - Next lab in the editor using a `next` field in the lab JSON: simple, but the solved lab would not be
