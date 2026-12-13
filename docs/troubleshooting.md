@@ -2,6 +2,8 @@
 
 Start here: run `pocketcode doctor`. Every line is PASS or FAIL, and each FAIL prints its fix.
 
+In the editor, ⚙ → **Help** has these commands with Copy buttons, and runs `doctor`, `status` and `selftest` for you (Run here).
+
 Logs:
 
 | What | Where |
