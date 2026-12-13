@@ -82,14 +82,59 @@ public class MainActivity extends Activity {
     private int attempt;
     private ValueCallback<Uri[]> fileCallback;
     private ClipboardBridge clipboardBridge;
+    /** A lab id from a pocketcode://lab/<id> link, waiting until the editor is showing. */
+    private String pendingLab;
     private String clipboardScript = "";
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         clipboardScript = readAsset("clipboard.js");
+        pendingLab = labFrom(getIntent());
         buildLayout();
         start();
+    }
+
+    /** The app is already open (singleTask) and a lab link arrives. */
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        String lab = labFrom(intent);
+        if (lab == null) {
+            return;
+        }
+        pendingLab = lab;
+        if (ideShown) {
+            openPendingLab();
+        }
+    }
+
+    /**
+     * The lab id of a pocketcode://lab/<id> link, or null. Any web page can send this link, so only
+     * a plain id is accepted; the editor downloads the lab itself from PocketLearn. The address the
+     * WebView loads is built here, never taken from the link.
+     */
+    private static String labFrom(Intent intent) {
+        if (intent == null || !Intent.ACTION_VIEW.equals(intent.getAction())) {
+            return null;
+        }
+        Uri data = intent.getData();
+        if (data == null || !"pocketcode".equals(data.getScheme()) || !"lab".equals(data.getHost())) {
+            return null;
+        }
+        String path = data.getPath();
+        String id = path == null ? "" : path.replaceAll("^/+|/+$", "");
+        return id.matches("[a-z0-9][a-z0-9-]{0,59}") ? id : null;
+    }
+
+    private void openPendingLab() {
+        if (pendingLab == null) {
+            return;
+        }
+        // Same page, new hash: the editor's hashchange handler opens the lab without a reload.
+        web.loadUrl(IDE_URL + "#lab=" + pendingLab);
+        pendingLab = null;
     }
 
     @Override
@@ -386,7 +431,11 @@ public class MainActivity extends Activity {
 
     private void loadIde() {
         showIde();
-        web.loadUrl(IDE_URL);
+        if (pendingLab != null) {
+            openPendingLab();
+        } else {
+            web.loadUrl(IDE_URL);
+        }
     }
 
     private void configureWebView() {

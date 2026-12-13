@@ -493,6 +493,222 @@ def run_sql(full, text):
     return {"database": rel(database), "results": results}
 
 
+# ----------------------------------------------------------------------------- Pocket Labs
+
+# Activities from the PocketLearn site. A link (pocketcode://lab/<id> in the app, or #lab=<id> on
+# the editor page) carries only the id. The lab itself is always downloaded from this one address,
+# never from the link, so another web page can at most open a real lab, not plant its own code.
+LEARN_URL = os.environ.get("POCKETCODE_LEARN_URL", "https://pocketlearn.vercel.app").rstrip("/")
+LAB_ID = re.compile(r"^[a-z0-9][a-z0-9-]{0,59}$")
+LAB_FILE = re.compile(r"^[A-Za-z0-9_-]{1,40}\.(py|js|c|cpp|sh|sql|html|css)$")
+LAB_FOLDER = "labs"
+LAB_SECONDS = 10      # longest one test may run
+LAB_MAX_BYTES = 256 * 1024
+
+
+def lab_folder(lab_id):
+    if not isinstance(lab_id, str) or not LAB_ID.match(lab_id):
+        raise ApiError("That is not a Pocket Lab.")
+    return safe_path(LAB_FOLDER + "/" + lab_id)
+
+
+def valid_lab(data, lab_id):
+    """The lab as downloaded, or an ApiError. Only the fields the editor uses are kept."""
+    if not isinstance(data, dict) or data.get("id") != lab_id:
+        raise ApiError("PocketLearn sent something that is not this lab.")
+    name = data.get("file")
+    if not isinstance(name, str) or not LAB_FILE.match(name):
+        raise ApiError("PocketLearn sent a lab with a file name PocketCode does not accept.")
+    tests = data.get("tests")
+    if not isinstance(tests, list) or not tests or len(tests) > 30:
+        raise ApiError("PocketLearn sent a lab without tests.")
+    clean = []
+    for test in tests:
+        if not isinstance(test, dict) or not isinstance(test.get("name"), str):
+            raise ApiError("PocketLearn sent a test PocketCode does not understand.")
+        if isinstance(test.get("stdout"), str):
+            args = test.get("args") or []
+            if not isinstance(args, list) or not all(isinstance(a, str) for a in args):
+                raise ApiError("PocketLearn sent a test PocketCode does not understand.")
+            clean.append({"name": test["name"], "stdin": str(test.get("stdin") or ""), "args": args, "stdout": test["stdout"]})
+        elif isinstance(test.get("query"), str) and isinstance(test.get("rows"), list):
+            clean.append({"name": test["name"], "query": test["query"], "rows": test["rows"]})
+        elif isinstance(test.get("contains"), str):
+            try:
+                re.compile(test["contains"])
+            except re.error:
+                raise ApiError("PocketLearn sent a test PocketCode does not understand.")
+            clean.append({"name": test["name"], "contains": test["contains"], "hint": str(test.get("hint") or "")})
+        else:
+            raise ApiError("PocketLearn sent a test PocketCode does not understand.")
+    brief = data.get("brief") if isinstance(data.get("brief"), list) else []
+    return {
+        "id": lab_id,
+        "title": str(data.get("title") or lab_id),
+        "course": str(data.get("course") or ""),
+        "file": name,
+        "starter": str(data.get("starter") or ""),
+        "brief": [b for b in brief if isinstance(b, dict) and isinstance(b.get("text"), str) and b.get("type") in ("p", "code", "tip")],
+        "hints": [h for h in (data.get("hints") or []) if isinstance(h, str)],
+        "tests": clean,
+    }
+
+
+def download_lab(lab_id):
+    import urllib.error
+    import urllib.request
+
+    address = "%s/api/labs/%s" % (LEARN_URL, lab_id)
+    request = urllib.request.Request(address, headers={"Accept": "application/json", "User-Agent": "PocketCode"})
+    try:
+        with urllib.request.urlopen(request, timeout=15) as answer:
+            raw = answer.read(LAB_MAX_BYTES + 1)
+    except urllib.error.HTTPError as error:
+        if error.code == 404:
+            raise ApiError("PocketLearn has no lab called %s. Update PocketCode, or open the lab again from the site." % lab_id, 404)
+        raise ApiError("PocketLearn answered with error %d. Try again in a minute." % error.code, 502)
+    except (urllib.error.URLError, OSError) as error:
+        raise ApiError("Could not reach PocketLearn to download the lab (%s). Check the phone is online." %
+                       getattr(error, "reason", error), 502)
+    if len(raw) > LAB_MAX_BYTES:
+        raise ApiError("PocketLearn sent a lab that is too large.", 502)
+    try:
+        return json.loads(raw.decode("utf-8"))
+    except ValueError:
+        raise ApiError("PocketLearn sent something that is not a lab.", 502)
+
+
+def open_lab(lab_id):
+    """Download the lab, keep a copy next to its file and create the starter file once.
+    An existing file is never overwritten: opening the lab again keeps the user's work."""
+    folder = lab_folder(lab_id)
+    saved = os.path.join(folder, ".lab.json")
+    try:
+        lab = valid_lab(download_lab(lab_id), lab_id)
+    except ApiError:
+        if not os.path.isfile(saved):
+            raise
+        lab = read_lab(lab_id)   # offline: the copy from last time still works
+    os.makedirs(folder, exist_ok=True)
+    with open(saved, "w", encoding="utf-8") as handle:
+        json.dump(lab, handle)
+    full = os.path.join(folder, lab["file"])
+    created = not os.path.exists(full)
+    if created:
+        with open(full, "w", encoding="utf-8") as handle:
+            handle.write(lab["starter"])
+    return {"lab": public_lab(lab), "path": rel(full), "created": created}
+
+
+def read_lab(lab_id):
+    saved = os.path.join(lab_folder(lab_id), ".lab.json")
+    try:
+        with open(saved, encoding="utf-8") as handle:
+            return valid_lab(json.load(handle), lab_id)
+    except (OSError, ValueError):
+        raise ApiError("This lab is not on the phone yet. Open it from PocketLearn first.", 404)
+
+
+def public_lab(lab):
+    shown = dict(lab)
+    shown.pop("starter", None)
+    shown["url"] = "%s/labs/%s" % (LEARN_URL, lab["id"])
+    return shown
+
+
+def output_lines(text):
+    lines = text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    lines = [line.rstrip() for line in lines]
+    while lines and not lines[-1]:
+        lines.pop()
+    return lines
+
+
+def lab_command(full):
+    """The command that runs a lab file without anything extra in its output (no "Compiling...")."""
+    ext = os.path.splitext(full)[1].lower()
+    if ext not in (".c", ".cpp"):
+        return runner_for(full)
+    compiler = which("clang", "gcc", "cc") if ext == ".c" else which("clang++", "g++", "c++")
+    if not compiler:
+        runner_for(full)  # raises the "install clang" message
+    program, ready = compiled_program(compiler, full)
+    if not ready:
+        build = subprocess.run([compiler, full, "-o", program + ".tmp", "-lm"], capture_output=True, text=True,
+                               errors="replace", timeout=120)
+        if build.returncode != 0:
+            raise ApiError("It does not compile yet:\n" + (build.stderr or build.stdout).strip()[:4000])
+        os.replace(program + ".tmp", program)
+    return [program]
+
+
+def run_lab_test(command, cwd, test):
+    env = dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONUNBUFFERED="1", NO_COLOR="1", TERM="dumb")
+    env.pop("NODE_OPTIONS", None)
+    try:
+        done = subprocess.run(command + test["args"], cwd=cwd, input=test["stdin"], capture_output=True, text=True,
+                              errors="replace", timeout=LAB_SECONDS, env=env, start_new_session=True)
+    except subprocess.TimeoutExpired:
+        return {"pass": False, "got": "", "note": "Still running after %d seconds. Is there a loop that never ends, or an input() too many?" % LAB_SECONDS}
+    got = done.stdout[:20000]
+    passed = output_lines(done.stdout) == output_lines(test["stdout"])
+    note = ""
+    if done.returncode != 0:
+        passed = False
+        note = (done.stderr.strip()[-1500:] or "The program ended with error code %d." % done.returncode)
+    return {"pass": passed, "got": got, "note": note}
+
+
+def sql_lab_test(text, test):
+    connection = sqlite3.connect(":memory:", isolation_level=None)
+    deadline = time.time() + LAB_SECONDS
+    connection.set_progress_handler(lambda: 1 if time.time() > deadline else 0, 20000)
+    try:
+        for statement in split_sql(text):
+            bare = strip_sql_comments(statement)
+            if bare and not bare.startswith("."):
+                connection.execute(statement)
+        rows = [[cell_text(cell) for cell in row] for row in connection.execute(test["query"]).fetchmany(200)]
+    except sqlite3.Error as error:
+        return {"pass": False, "got": "", "note": "SQLite error: %s" % error}
+    finally:
+        connection.close()
+    expected = [[cell_text(cell) for cell in row] for row in test["rows"]]
+    got = "\n".join(" | ".join("NULL" if c is None else str(c) for c in row) for row in rows)
+    return {"pass": rows == expected, "got": got, "note": ""}
+
+
+def check_lab(lab_id):
+    lab = read_lab(lab_id)
+    full = os.path.join(lab_folder(lab_id), lab["file"])
+    if not os.path.isfile(full):
+        raise ApiError("The lab's file %s is gone. Open the lab again from PocketLearn to get a fresh copy." % lab["file"], 404)
+    with open(full, encoding="utf-8-sig", errors="replace") as handle:
+        text = handle.read()
+    command = None
+    results = []
+    for test in lab["tests"]:
+        if "contains" in test:
+            ok = re.search(test["contains"], text, re.I | re.S) is not None
+            result = {"pass": ok, "got": "", "note": "" if ok else test["hint"]}
+        elif "query" in test:
+            result = sql_lab_test(text, test)
+        else:
+            if command is None:
+                command = lab_command(full)
+            result = run_lab_test(command, os.path.dirname(full), test)
+        shown = {"name": test["name"]}
+        if "stdout" in test:
+            shown.update({"stdin": test["stdin"], "expected": test["stdout"]})
+        if "rows" in test:
+            shown["expected"] = "\n".join(" | ".join("NULL" if c is None else str(c) for c in row) for row in test["rows"])
+        shown.update(result)
+        results.append(shown)
+    passed = sum(1 for r in results if r["pass"])
+    return {"id": lab_id, "title": lab["title"], "passed": passed, "total": len(results), "results": results,
+            "url": "%s/labs/%s" % (LEARN_URL, lab_id)}
+
+
 OWN_TRANSACTION = {"begin", "commit", "end", "rollback", "savepoint", "release", "pragma", "vacuum", "attach", "detach"}
 MAX_CELL = 2000
 
@@ -1281,6 +1497,7 @@ class Handler(BaseHTTPRequestHandler):
                 # Python's own module names, to explain a user file that hides one (random.py).
                 "stdlib": sorted(n for n in getattr(sys, "stdlib_module_names", ()) if not n.startswith("_")),
                 "previewPort": PREVIEW_PORT,
+                "learnUrl": LEARN_URL,
             }
         if path == "/api/search":
             return search(query.get("q", ""))
@@ -1349,6 +1566,12 @@ class Handler(BaseHTTPRequestHandler):
             return upload(str(data.get("path", "")), str(data.get("data", "")))
         if path == "/api/complete":
             return complete(str(data.get("path", "")), str(data.get("text", "")), int(data.get("line", 1)), int(data.get("column", 0)))
+        if path == "/api/lab/open":
+            return open_lab(data.get("id"))
+        if path == "/api/lab/check":
+            return check_lab(data.get("id"))
+        if path == "/api/lab/info":
+            return {"lab": public_lab(read_lab(data.get("id")))}
         if path == "/api/pip":
             name = str(data.get("name", "")).strip()
             if data.get("action") == "uninstall":

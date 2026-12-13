@@ -214,6 +214,7 @@
     $("empty").hidden = tabs.length > 0;
     document.title = active ? baseName(active.path) + " - PocketCode" : "PocketCode Lite";
     if (active && active.node && active.node.scrollIntoView) { active.node.scrollIntoView({ block: "nearest", inline: "nearest" }); }
+    showLabBar();
   }
   function markDirty(tab) {
     if (tab.node) { tab.node.classList.toggle("dirty", tab.doc.getValue() !== tab.saved); }
@@ -1245,6 +1246,10 @@
       ["pip", "Python packages", "Install libraries from pypi.org", openPackages],
       [">>>", "Python console", "Try Python one line at a time", function () { startConsole("python"); }],
       ["$", "Run a command", "ls, git, pip, python -m ...", runCommand],
+      ["lab", "Pocket Labs", "Lessons and activities on PocketLearn", function () {
+        var address = (info.learnUrl || "https://pocketlearn.vercel.app") + "/labs";
+        if (window.PocketCodeClipboard || !window.open(address, "_blank")) { location.href = address; }
+      }],
       ["zip", "Back up all files", "Save all projects to the phone as a .zip", function () { location.href = "/zip/"; }],
       ["?", "Help", "What every button does", showHelp]
     ];
@@ -1858,6 +1863,126 @@
   }
   window.addEventListener("resize", fit);
 
+
+  // ------------------------------------------------------------------ Pocket Labs
+
+  // Activities from the PocketLearn site. The app opens the editor at #lab=<id> (from a
+  // pocketcode://lab/<id> link); the server downloads the lab from PocketLearn itself, makes
+  // labs/<id>/<file> once, and runs the lab's tests on Check. A lab's file shows the lab bar.
+  var labs = {};
+  var labShown = null;
+  function labOf(path) {
+    var m = /^labs\/([a-z0-9][a-z0-9-]{0,59})\/[^\/]+$/.exec(path || "");
+    return m && (!labs[m[1]] || labs[m[1]].file === baseName(path)) ? m[1] : null;
+  }
+  function showLabBar() {
+    var id = active ? labOf(active.path) : null;
+    labShown = id && labs[id] ? id : null;
+    $("lab-bar").hidden = !labShown;
+    if (labShown) { $("lab-title").textContent = labs[labShown].title; }
+    if (id && !labs[id] && labs[id] !== false) {
+      labs[id] = false;   // asked once per page load
+      post("/api/lab/info", { id: id }).then(function (answer) { labs[id] = answer.lab; showLabBar(); cm.refresh(); }).catch(function () {});
+    }
+    setTimeout(function () { cm.refresh(); }, 0);
+  }
+  function openLab(id) {
+    if (!/^[a-z0-9][a-z0-9-]{0,59}$/.test(id)) { return; }
+    toast("Getting the lab from PocketLearn…");
+    post("/api/lab/open", { id: id }).then(function (answer) {
+      labs[id] = answer.lab;
+      return openFile(answer.path).then(function () {
+        showLabBar();
+        showLabTask(id);
+        toast(answer.created ? "Lab ready: " + answer.path : "Opened your work on this lab");
+      });
+    }).catch(fail);
+  }
+  function labButton(text, primary, onTap) {
+    var button = el("button", "small" + (primary ? " primary" : ""), text);
+    button.addEventListener("click", onTap);
+    return button;
+  }
+  function backToLearn(id, passed) {
+    var address = labs[id].url + (passed ? "?result=pass" : "");
+    // Inside the app a new window is handed to the phone's browser, where PocketLearn is signed in.
+    if (window.PocketCodeClipboard || !window.open(address, "_blank")) { location.href = address; }
+  }
+  function showLabTask(id) {
+    var lab = labs[id];
+    if (!lab) { return; }
+    if (running || starting) { return; }
+    clearOutput();
+    $("out-title").textContent = lab.title;
+    setStatus("");
+    var body = $("out-body");
+    lab.brief.forEach(function (block) {
+      if (block.type === "code") { body.appendChild(el("pre", "lab-code", block.text)); }
+      else { body.appendChild(el("div", block.type === "tip" ? "lab-tip" : "lab-p", block.text.replace(/`/g, ""))); }
+    });
+    body.appendChild(el("div", "note", lab.tests.length + " test" + (lab.tests.length === 1 ? "" : "s") + ". Tap Check to run them."));
+    lab.hints.forEach(function (hint, i) {
+      var box = el("details", "lab-tip");
+      box.appendChild(el("summary", "", "Hint " + (i + 1)));
+      box.appendChild(el("div", "", hint));
+      body.appendChild(box);
+    });
+    var row = el("div", "lab-done");
+    row.appendChild(labButton("Open on PocketLearn", false, function () { backToLearn(id, false); }));
+    body.appendChild(row);
+    body.scrollTop = 0;
+    showOutput(true);
+  }
+  function checkLab() {
+    var id = labShown;
+    if (!id) { return; }
+    if (running || starting) { toast("Stop the running program first."); return; }
+    starting = true;
+    $("lab-check").disabled = true;
+    clearOutput();
+    $("out-title").textContent = labs[id].title;
+    setStatus("Checking…");
+    showOutput(true);
+    saveNow(active).then(function () {
+      return post("/api/lab/check", { id: id });
+    }).then(function (answer) {
+      var body = $("out-body");
+      var all = answer.passed === answer.total;
+      setStatus(answer.passed + " of " + answer.total + " pass", all ? "ok" : "bad");
+      answer.results.forEach(function (r) {
+        var box = el("div", "lab-test " + (r.pass ? "pass" : "fail"));
+        box.appendChild(el("b", "", (r.pass ? "✓ " : "✗ ") + r.name));
+        if (!r.pass) {
+          if (r.stdin) { box.appendChild(el("div", "note", "Input")); box.appendChild(el("pre", "", r.stdin)); }
+          if (r.expected !== undefined) { box.appendChild(el("div", "note", "Expected")); box.appendChild(el("pre", "", r.expected)); }
+          if (r.expected !== undefined) { box.appendChild(el("div", "note", "Your program gave")); box.appendChild(el("pre", "", r.got || "(nothing)")); }
+          if (r.note) { box.appendChild(el("pre", "error", r.note)); }
+        }
+        body.appendChild(box);
+      });
+      if (all) {
+        body.insertBefore(el("div", "lab-p", "Every test passes. Well done! Go back to PocketLearn to save it."), body.firstChild);
+        var row = el("div", "lab-done");
+        row.appendChild(labButton("Back to PocketLearn ✓", true, function () { backToLearn(id, true); }));
+        body.insertBefore(row, body.children[1]);
+        if (navigator.vibrate) { navigator.vibrate(60); }
+      }
+      body.scrollTop = 0;
+    }).catch(function (error) {
+      setStatus("Not checked", "bad");
+      appendText(error.message, "error");
+    }).then(function () { starting = false; $("lab-check").disabled = false; });
+  }
+  function labFromAddress() {
+    var m = /^#lab=([a-z0-9][a-z0-9-]{0,59})$/.exec(location.hash);
+    if (!m) { return; }
+    history.replaceState(null, "", location.pathname + location.search);
+    openLab(m[1]);
+  }
+  $("lab-task").addEventListener("click", function () { if (labShown) { showLabTask(labShown); } });
+  $("lab-check").addEventListener("click", checkLab);
+  window.addEventListener("hashchange", labFromAddress);
+
   // ------------------------------------------------------------------ start
 
   get("/api/info").then(function (answer) {
@@ -1882,5 +2007,8 @@
       var last = answer.running[answer.running.length - 1];
       if (last && !running) { follow(last.id, last.title); }
     }).catch(function () { /* older server */ });
+  }).then(function () {
+    if (!tabs.length) { $("lab-bar").hidden = true; }
+    labFromAddress();
   });
 })();

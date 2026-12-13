@@ -275,3 +275,17 @@ html.light .tool, html.light .set-row { border-color: var(--line); }
 #btn-output { width: 36px !important; }
 #dialog-select { height: 46px; border-radius: 10px; border: 1px solid var(--line); background: var(--bg); color: var(--text); font: inherit; padding: 0 10px; }
 #find-all { padding: 0 8px; }
+
+/* Pocket Labs: a bar above the editor while a lab's file is open. */
+#lab-bar { flex: none; display: flex; align-items: center; gap: 8px; padding: 6px 10px; background: var(--panel); border-bottom: 1px solid var(--line); }
+#lab-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 14px; font-weight: 600; }
+#lab-title::before { content: "Lab \00B7  "; color: var(--accent); }
+#out-body .lab-p { margin: 6px 0; line-height: 1.45; }
+#out-body .lab-code { display: block; margin: 6px 0; padding: 8px; border-radius: 8px; background: var(--raised); }
+#out-body .lab-tip { margin: 6px 0; padding: 6px 10px; border-left: 3px solid var(--accent); color: var(--dim); }
+#out-body .lab-test { margin: 8px 0; padding: 8px 10px; border-radius: 8px; background: var(--raised); }
+#out-body .lab-test.pass { border-left: 4px solid #3fbf6f; }
+#out-body .lab-test.fail { border-left: 4px solid #e5534b; }
+#out-body .lab-test b { display: block; margin-bottom: 4px; }
+#out-body .lab-test pre { display: block; margin-top: 4px; }
+#out-body .lab-done { margin: 10px 0; display: flex; gap: 8px; flex-wrap: wrap; }
