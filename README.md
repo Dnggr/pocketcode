@@ -14,6 +14,7 @@ It is our own editor (PocketCode Lite, in `lite/`): a Python server that uses on
 > | **Termux installer** | Done | **Real phone:** run through `pocketcode update`, every step OK (python, pip, nodejs-lts, sqlite, git, curl, clang, tinydb, the editor, restart, storage, the app's Termux setting). | A first install on a phone that never had PocketCode; `POCKETCODE_SKIP_CLANG=1`. |
 > | **Windows installer** (`install-windows.ps1`) | Written, **never run on Windows** | PowerShell 7 parses it; 15 logic checks pass against a simulated `wsl` command. | Everything on real Windows. |
 > | **Launcher APK** | Done, **used on a real phone** | Android 12: the app starts the editor through Termux; key-row taps type without closing the keyboard; program input with Send; Back closes the files drawer instead of leaving the app. Found there and fixed: an HTML page handed to the browser (Brave) was refused as Forbidden, because browsers mark pages opened from another app as cross-site; page opens and downloads are now allowed, while scripts, frames and data requests from other sites are still refused. After the fix, confirmed on the phone: HTML opens in the browser, Download to phone and Back up all files work from inside the app. | Share; recovery after Android kills the page. |
+> | **Pocket Labs** (link from [PocketLearn](https://pocketlearn.vercel.app)) | Written | **Linux:** in Chromium the editor at `#lab=py-greeting` downloaded the lab (from a local build of the site), created `labs/py-greeting/greeting.py` and showed the lab bar; Check ran 2 tests (0 of 2 with the starter, 2 of 2 after the fix, then *Back to PocketLearn*). Against the live site, `/api/lab/open` and `/api/lab/check` for `c-sum` worked (starter: 0 of 4). All 28 labs checked with this server's checker (every solution passes, every starter fails). | **The app part, on a phone:** `pocketcode://lab/<id>` opening the app (cold start, already open, Termux not yet running); Back to PocketLearn opening the browser. The APK has not been built with this change. |
 
 ---
 
@@ -82,6 +83,12 @@ powershell -ExecutionPolicy Bypass -File install-windows.ps1
 It installs WSL2 and Ubuntu if they are missing (restart Windows and run it again when it asks), then runs the Linux installer inside Ubuntu. Then in Ubuntu run `pocketcode start` and open `http://127.0.0.1:8081` in your Windows browser.
 
 ---
+
+## Pocket Labs (PocketLearn)
+
+[PocketLearn](https://pocketlearn.vercel.app) teaches the fundamentals of every language here. Its **Pocket Labs** open in PocketCode: tap **Open in PocketCode** on a lab page and the app opens the editor with the lab's file in `~/projects/labs/<lab>/`. The bar above the editor has **Task** (what to do, hints) and **Check** (runs the lab's tests on the phone). When every test passes, **Back to PocketLearn** opens the lab in your browser, which saves it to your PocketLearn account. Opening a lab again keeps your work.
+
+The link carries only the lab's name; PocketCode downloads the lab from `https://pocketlearn.vercel.app/api/labs/<name>` (`POCKETCODE_LEARN_URL` changes the address). Without the app, open `http://127.0.0.1:8081/#lab=<name>` in the browser.
 
 ## Using the editor
 
