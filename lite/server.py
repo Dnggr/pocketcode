@@ -731,7 +731,7 @@ def check_lab(lab_id):
             result = run_lab_test(command, os.path.dirname(full), test)
         shown = {"name": test["name"]}
         if "stdout" in test:
-            shown.update({"stdin": test["stdin"], "expected": test["stdout"]})
+            shown.update({"stdin": test["stdin"], "args": test["args"], "expected": test["stdout"]})
         if "rows" in test:
             shown["expected"] = "\n".join(" | ".join("NULL" if c is None else str(c) for c in row) for row in test["rows"])
         shown.update(result)

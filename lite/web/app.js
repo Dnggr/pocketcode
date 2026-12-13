@@ -931,8 +931,11 @@
   }
 
 
-  function run() {
+  // options (from a lab test): {args, stdin} for this one run. The arguments are not kept, and
+  // the input is sent as if typed, followed by end of input.
+  function run(options) {
     if (running) { stop(); return; }
+    var once = options && typeof options.args === "string" ? options : null;
     if (starting) { return; }
     if (!active) { toast("Open a file first."); return; }
     var tab = active, text;
@@ -943,7 +946,7 @@
     tab.chain = (tab.chain || Promise.resolve()).then(function () {
       text = tab.doc.getValue();
       var only = extOf(tab.path) === "sql" && tab === active && cm.somethingSelected() ? cm.getSelection() : "";
-      return post("/api/run", { path: tab.path, text: text, crlf: tab.crlf, stamp: tab.stamp, args: runArgs[tab.path] || "", only: only });
+      return post("/api/run", { path: tab.path, text: text, crlf: tab.crlf, stamp: tab.stamp, args: once ? once.args : runArgs[tab.path] || "", only: only });
     }).then(function (answer) {
       starting = false;
       tab.saved = text;
@@ -958,7 +961,16 @@
       } else if (answer.sql) {
         renderSql(answer.sql);
       } else {
-        follow(answer.id, baseName(tab.path) + (runArgs[tab.path] ? " " + runArgs[tab.path] : ""));
+        var shownArgs = once ? once.args : runArgs[tab.path];
+        follow(answer.id, baseName(tab.path) + (shownArgs ? " " + shownArgs : ""));
+        if (once && once.stdin) {
+          appendText(once.stdin.replace(/\n?$/, "\n"), "echo");
+          post("/api/stdin", { id: answer.id, text: once.stdin }).then(function () {
+            return post("/api/stdin", { id: answer.id, eof: true });
+          }).catch(function () { /* the program may already have ended */ });
+        } else if (once) {
+          post("/api/stdin", { id: answer.id, eof: true }).catch(function () {});
+        }
       }
     }).catch(function (error) {
       starting = false;
@@ -981,7 +993,7 @@
   }
   var starting = false;
 
-  $("btn-run").addEventListener("click", run);
+  $("btn-run").addEventListener("click", function () { run(); });
   $("btn-output").addEventListener("click", function () { showOutput($("output").hidden); });
   $("out-close").addEventListener("click", function () { showOutput(false); });
   $("out-size").addEventListener("click", function () { $("output").classList.toggle("tall"); cm.refresh(); });
@@ -1957,6 +1969,14 @@
     });
     return box;
   }
+  // Shell-quoted so the server's shlex.split gives back exactly these arguments.
+  function quoteArgs(list) {
+    return list.map(function (arg) { return "'" + String(arg).replace(/'/g, "'\\''") + "'"; }).join(" ");
+  }
+  function runLabTest(result) {
+    if (running || starting) { toast("Stop the running program first."); return; }
+    run({ args: quoteArgs(result.args || []), stdin: result.stdin || "" });
+  }
   function checkLab() {
     var id = labShown;
     if (!id) { return; }
@@ -1979,6 +1999,11 @@
         if (!r.pass) {
           if (r.stdin) { box.appendChild(el("div", "note", "Input")); box.appendChild(el("pre", "", r.stdin)); }
           if (r.expected !== undefined) { box.appendChild(labDiff(r.expected, r.got || "")); }
+          if (r.stdin !== undefined) {
+            var again = el("div", "lab-done");
+            again.appendChild(labButton("Run with this input", false, runLabTest.bind(null, r)));
+            box.appendChild(again);
+          }
           if (r.note) { box.appendChild(el("pre", "error", r.note)); }
         }
         body.appendChild(box);

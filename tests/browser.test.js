@@ -79,6 +79,27 @@ test("lab: failed test marks the first different line", async (h) => {
   assert.ok((await bad.textContent()).includes("Bye"));
 });
 
+async function outputText(h) { return h.page.evaluate(() => document.querySelector("#out-body").innerText); }
+async function waitOutput(h, text) {
+  await h.page.waitForFunction((t) => document.querySelector("#out-body").innerText.includes(t), text, { timeout: 20000 });
+}
+
+test("lab: Run with this input runs the failed test", async (h) => {
+  await openLab(h, "t-hello");
+  await setCode(h, HALF);
+  await check(h, "1 of 2 pass");
+  await h.page.locator(".lab-test.fail button", { hasText: "Run with this input" }).tap();
+  await waitOutput(h, "Hello, A!");
+  assert.ok((await outputText(h)).includes("A\n"), await outputText(h));
+});
+
+test("lab: arguments with spaces reach the program unchanged", async (h) => {
+  await openLab(h, "t-args");
+  await check(h, "0 of 1 pass");
+  await h.page.locator(".lab-test.fail button", { hasText: "Run with this input" }).tap();
+  await waitOutput(h, "['a b', \"it's\"]");
+});
+
 // ---------------------------------------------------------------- runner
 (async () => {
   const filter = process.argv[2] || "";
