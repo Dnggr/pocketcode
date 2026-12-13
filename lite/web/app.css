@@ -291,3 +291,10 @@ html.light .tool, html.light .set-row { border-color: var(--line); }
 #out-body .lab-test b { display: block; margin-bottom: 4px; }
 #out-body .lab-test pre { display: block; margin-top: 4px; }
 #out-body .lab-done { margin: 10px 0; display: flex; gap: 8px; flex-wrap: wrap; }
+#out-body .lab-diff { margin-top: 4px; }
+#out-body .diff-message { font-weight: 600; color: #e5534b; margin: 4px 0; }
+#out-body .diff-col { margin-top: 6px; }
+#out-body .diff-line { display: flex; gap: 8px; font-family: ui-monospace, "Roboto Mono", Menlo, Consolas, monospace; font-size: 13px; white-space: pre-wrap; word-break: break-word; padding: 1px 4px; border-radius: 4px; }
+#out-body .diff-line.bad { background: rgba(229, 83, 75, .18); }
+#out-body .diff-no { flex: none; min-width: 1.6em; text-align: right; color: var(--dim); }
+@media (min-width: 600px) { #out-body .lab-diff { display: grid; grid-template-columns: 1fr 1fr; gap: 0 12px; } #out-body .diff-message { grid-column: 1 / -1; } }

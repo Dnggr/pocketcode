@@ -1938,6 +1938,25 @@
     body.scrollTop = 0;
     showOutput(true);
   }
+  // Expected and actual output line by line, the first line that differs marked in both.
+  function labDiff(expected, got) {
+    var result = window.PocketDiff.compare(expected, got);
+    var box = el("div", "lab-diff");
+    if (!result.same) { box.appendChild(el("div", "diff-message", window.PocketDiff.message(result))); }
+    [["diff-expected", "Expected", result.expected], ["diff-got", "Your program gave", result.got]].forEach(function (column) {
+      var part = el("div", "diff-col " + column[0]);
+      part.appendChild(el("div", "note", column[1]));
+      if (!column[2].length) { part.appendChild(el("div", "diff-line", "(nothing)")); }
+      column[2].forEach(function (text, i) {
+        var line = el("div", "diff-line" + (i + 1 === result.line ? " bad" : ""));
+        line.appendChild(el("span", "diff-no", String(i + 1)));
+        line.appendChild(el("span", "diff-text", text === "" ? "\u23CE" : text));
+        part.appendChild(line);
+      });
+      box.appendChild(part);
+    });
+    return box;
+  }
   function checkLab() {
     var id = labShown;
     if (!id) { return; }
@@ -1959,8 +1978,7 @@
         box.appendChild(el("b", "", (r.pass ? "✓ " : "✗ ") + r.name));
         if (!r.pass) {
           if (r.stdin) { box.appendChild(el("div", "note", "Input")); box.appendChild(el("pre", "", r.stdin)); }
-          if (r.expected !== undefined) { box.appendChild(el("div", "note", "Expected")); box.appendChild(el("pre", "", r.expected)); }
-          if (r.expected !== undefined) { box.appendChild(el("div", "note", "Your program gave")); box.appendChild(el("pre", "", r.got || "(nothing)")); }
+          if (r.expected !== undefined) { box.appendChild(labDiff(r.expected, r.got || "")); }
           if (r.note) { box.appendChild(el("pre", "error", r.note)); }
         }
         body.appendChild(box);

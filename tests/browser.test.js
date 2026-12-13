@@ -54,6 +54,31 @@ test("header: narrow phone has New file and Output in settings", async (h) => {
   assert.ok(await h.page.isVisible("#btn-new"), "#btn-new hidden on a wide screen");
 });
 
+// ---------------------------------------------------------------- labs
+async function openLab(h, id) {
+  await load(h, "#lab=" + id);
+  await h.page.waitForSelector("#lab-bar:not([hidden])");
+}
+async function setCode(h, text) {
+  await h.page.evaluate((t) => document.querySelector(".CodeMirror").CodeMirror.setValue(t), text);
+}
+async function check(h, status) {
+  await h.page.tap("#lab-check");
+  await h.page.waitForFunction((s) => document.querySelector("#out-status").textContent.includes(s), status, { timeout: 20000 });
+}
+const HALF = 'name = input()\nprint(f"Hello, {name}!")\n';
+
+test("lab: failed test marks the first different line", async (h) => {
+  await openLab(h, "t-hello");
+  await setCode(h, HALF);
+  await check(h, "1 of 2 pass");
+  const fail = h.page.locator(".lab-test.fail");
+  assert.ok((await fail.textContent()).includes("Line 2 is missing"), await fail.textContent());
+  const bad = fail.locator(".diff-expected .diff-line.bad");
+  assert.strictEqual(await bad.count(), 1);
+  assert.ok((await bad.textContent()).includes("Bye"));
+});
+
 // ---------------------------------------------------------------- runner
 (async () => {
   const filter = process.argv[2] || "";
