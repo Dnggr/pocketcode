@@ -61,6 +61,13 @@ const ARGS_LAB = {
   tests: [{ name: "two", stdin: "", args: ["a b", "it's"], stdout: "x\n" }]
 };
 
+const NOEOL_LAB = {
+  id: "t-noeol", title: "No line break", course: "python", file: "count.py",
+  starter: "import sys\nprint(len(sys.stdin.read()))\n",
+  brief: [{ type: "p", text: "Count the input." }], hints: [],
+  tests: [{ name: "no line break at the end", stdin: "11000\n500", args: [], stdout: "0\n" }]
+};
+
 async function waitFor(url, ms) {
   const end = Date.now() + ms;
   while (Date.now() < end) {
@@ -74,7 +81,7 @@ async function waitFor(url, ms) {
 }
 
 async function start(options) {
-  const labs = (options && options.labs) || [PY_LAB, ARGS_LAB];
+  const labs = (options && options.labs) || [PY_LAB, ARGS_LAB, NOEOL_LAB];
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "pc-test-"));
   const learnPort = await freePort();
   const learn = http.createServer((req, res) => {

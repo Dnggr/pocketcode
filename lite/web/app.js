@@ -990,8 +990,13 @@
         follow(answer.id, baseName(tab.path) + (shownArgs ? " " + shownArgs : ""));
         if (once && once.stdin) {
           appendText(once.stdin.replace(/\n?$/, "\n"), "echo");
+          // In a terminal, end of input after an unfinished line only hands over that line: a
+          // second one is needed before the program sees the end.
+          var unfinished = once.stdin.slice(-1) !== "\n";
           post("/api/stdin", { id: answer.id, text: once.stdin }).then(function () {
             return post("/api/stdin", { id: answer.id, eof: true });
+          }).then(function () {
+            if (unfinished) { return post("/api/stdin", { id: answer.id, eof: true }); }
           }).catch(function () { /* the program may already have ended */ });
         } else if (once) {
           post("/api/stdin", { id: answer.id, eof: true }).catch(function () {});
@@ -2072,10 +2077,14 @@
   function quoteArgs(list) {
     return list.map(function (arg) { return "'" + String(arg).replace(/'/g, "'\\''") + "'"; }).join(" ");
   }
-  function runLabTest(result) {
+  // Always the lab's own file, even when another tab is open by now.
+  function runLabTest(id, result) {
     if (running || starting) { toast("Stop the running program first."); return; }
-    run({ args: quoteArgs(result.args || []), stdin: result.stdin || "" });
+    openFile(labFilePath(id)).then(function (tab) {
+      if (tab) { run({ args: quoteArgs(result.args || []), stdin: result.stdin || "" }); }
+    });
   }
+  function labFilePath(id) { return "labs/" + id + "/" + labs[id].file; }
   function checkLab() {
     var id = labShown;
     if (!id) { return; }
@@ -2100,7 +2109,7 @@
           if (r.expected !== undefined) { box.appendChild(labDiff(r.expected, r.got || "")); }
           if (r.stdin !== undefined) {
             var again = el("div", "lab-done");
-            again.appendChild(labButton("Run with this input", false, runLabTest.bind(null, r)));
+            again.appendChild(labButton("Run with this input", false, runLabTest.bind(null, id, r)));
             box.appendChild(again);
           }
           if (r.note) { box.appendChild(el("pre", "error", r.note)); }

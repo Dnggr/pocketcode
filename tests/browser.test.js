@@ -154,6 +154,33 @@ test("files: remembered place past the end is safe", async (h) => {
   assert.ok(line <= 3, "cursor on line " + line);
 });
 
+test("lab: Run with this input ends when the input has no final line break", async (h) => {
+  await openLab(h, "t-noeol");
+  await check(h, "0 of 1 pass");
+  await h.page.locator(".lab-test.fail button", { hasText: "Run with this input" }).tap();
+  await h.page.waitForFunction(() => /finished/.test(document.querySelector("#out-status").textContent), null, { timeout: 8000 });
+  assert.ok((await outputText(h)).includes("9"), await outputText(h));
+});
+
+test("lab: Run with this input runs the lab file even from another tab", async (h) => {
+  fs.writeFileSync(path.join(h.root, "other.py"), "print('OTHER FILE')\n");
+  await openLab(h, "t-hello");
+  await setCode(h, HALF);
+  await check(h, "1 of 2 pass");
+  await h.page.evaluate(() => { location.hash = ""; });
+  await h.page.tap("#btn-files");
+  await h.page.locator("#drawer").getByText("other.py", { exact: true }).tap();
+  await h.page.waitForFunction(() => document.querySelector("#lab-bar").hidden);
+  await h.page.tap("#btn-output").catch(() => {});
+  await h.page.evaluate(() => { document.querySelector("#output").hidden = false; });
+  await h.page.locator(".lab-test.fail button", { hasText: "Run with this input" }).tap();
+  await h.page.waitForFunction(() => /finished|exit code/.test(document.querySelector("#out-status").textContent), null, { timeout: 15000 });
+  const out = await outputText(h);
+  assert.ok(!out.includes("OTHER FILE"), "ran the other file: " + out);
+  assert.ok(out.includes("Hello, A!"), out);
+  assert.ok((await h.page.textContent("#out-title")).includes("greeting.py"));
+});
+
 // ---------------------------------------------------------------- help
 test("help: commands with Copy and Run here", async (h) => {
   await load(h);
