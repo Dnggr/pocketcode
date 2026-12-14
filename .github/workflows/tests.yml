@@ -1,0 +1,47 @@
+name: Tests
+
+# Every test in tests/: the server and CLI (Python unittest), the lab diff (Node), and the
+# editor in a phone-sized headless Chromium (Playwright). Same as running: bash tests/run.sh
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0   # test_server.py compares the version line with git
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Python unit tests
+        run: python3 -m unittest discover -s tests -p 'test_*.py' -v
+
+      - name: Node unit tests
+        run: for f in tests/*.unit.js; do node "$f"; done
+
+      - name: Shell syntax
+        run: bash -n bin/pocketcode installer/install-termux.sh installer/install-linux.sh
+
+      # Playwright is a test tool only: it is installed here, never into the editor (no build step).
+      - name: Install Playwright and Chromium
+        run: |
+          npm install --no-save --no-package-lock playwright@1
+          npx playwright install --with-deps chromium
+
+      - name: Browser tests (headless Chromium, phone-sized)
+        run: node tests/browser.test.js

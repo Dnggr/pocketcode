@@ -1,0 +1,293 @@
+"""What the editor server refuses. Run: python3 -m unittest discover -s tests
+
+Every refused request is otherwise valid, and sits next to a control that is allowed, so a test
+cannot pass because the request was wrong for some other reason."""
+import http.client
+import importlib.util
+import json
+import os
+import shutil
+import socket
+import subprocess
+import tempfile
+import time
+import unittest
+
+REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+SERVER = os.path.join(REPO, "lite", "server.py")
+
+
+def free_port():
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+def load_server_module():
+    """lite/server.py imported as a module, the way PocketLearn's check-labs.py does."""
+    spec = importlib.util.spec_from_file_location("pocketcode_server_under_test", SERVER)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+class Server:
+    """lite/server.py in a subprocess on a temp projects folder, a temp state folder and free ports."""
+
+    def __init__(self):
+        self.top = tempfile.mkdtemp(prefix="pc-sec-")
+        self.root = os.path.join(self.top, "projects")
+        self.state = os.path.join(self.top, "state")
+        self.outside = os.path.join(self.top, "outside")
+        os.makedirs(self.root)
+        os.makedirs(self.state)
+        os.makedirs(self.outside)
+        self.port, self.preview_port = free_port(), free_port()
+        command = ["python3", SERVER, "--port", str(self.port), "--preview-port", str(self.preview_port),
+                   "--root", self.root, "--samples", os.path.join(self.top, "no-samples")]
+        self.proc = subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        for _ in range(100):
+            try:
+                if self.request("GET", "/healthz", headers={})[0] == 200:
+                    break
+            except OSError:
+                time.sleep(0.1)
+        else:
+            self.close()
+            raise AssertionError("server did not start")
+        self.token = self.read_token()
+
+    def read_token(self):
+        try:
+            with open(os.path.join(self.state, "token"), encoding="utf-8") as handle:
+                return handle.read().strip()
+        except OSError:
+            return ""
+
+    def headers(self, **extra):
+        """What the editor page sends: the custom header, and the token when the server has one."""
+        headers = {"X-PocketCode": "1"}
+        if self.token:
+            headers["Cookie"] = "pocketcode_token=" + self.token
+        headers.update(extra)
+        return {k: v for k, v in headers.items() if v is not None}
+
+    def request(self, method, path, body=None, headers=None, port=None, host=None):
+        connection = http.client.HTTPConnection("127.0.0.1", port or self.port, timeout=15)
+        try:
+            data = None if body is None else json.dumps(body).encode("utf-8")
+            connection.putrequest(method, path, skip_host=True, skip_accept_encoding=True)
+            connection.putheader("Host", host or "127.0.0.1:%d" % (port or self.port))
+            all_headers = dict(headers if headers is not None else self.headers())
+            if data is not None:
+                all_headers["Content-Type"] = "application/json"
+                all_headers["Content-Length"] = str(len(data))
+            for key, value in all_headers.items():
+                connection.putheader(key, value)
+            connection.endheaders(data)
+            answer = connection.getresponse()
+            return answer.status, answer.read(), dict(answer.getheaders())
+        finally:
+            connection.close()
+
+    def api(self, method, path, body=None, **headers):
+        status, raw, _ = self.request(method, path, body, self.headers(**headers))
+        try:
+            return status, json.loads(raw.decode("utf-8"))
+        except ValueError:
+            return status, raw
+
+    def close(self):
+        self.proc.kill()
+        self.proc.wait()
+        shutil.rmtree(self.top, ignore_errors=True)
+
+
+class SecurityTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.s = Server()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.s.close()
+
+    def write(self, relative, text):
+        full = os.path.join(self.s.root, relative)
+        os.makedirs(os.path.dirname(full), exist_ok=True)
+        with open(full, "w", encoding="utf-8") as handle:
+            handle.write(text)
+        return full
+
+
+class Requests(SecurityTest):
+    def test_control_page_and_api_work(self):
+        status, body = self.s.api("GET", "/api/info")
+        self.assertEqual(status, 200, body)
+        self.assertIn("previewPort", body)
+        self.assertEqual(self.s.api("POST", "/api/new", {"path": "control-dir", "dir": True})[0], 200)
+
+    def test_bad_host_refused(self):
+        for host in ("evil.example", "127.0.0.1.evil.example:%d" % self.s.port, "192.168.1.5:%d" % self.s.port):
+            status, _, _ = self.s.request("GET", "/api/info", host=host)
+            self.assertEqual(status, 403, host)
+            status, _, _ = self.s.request("POST", "/api/new", {"path": "by-bad-host", "dir": True}, host=host)
+            self.assertEqual(status, 403, host)
+        self.assertFalse(os.path.exists(os.path.join(self.s.root, "by-bad-host")))
+        self.assertEqual(self.s.request("GET", "/api/info", host="localhost:%d" % self.s.port)[0], 200)
+
+    def test_foreign_origin_refused(self):
+        for origin in ("https://evil.example", "http://127.0.0.1.evil.example:%d" % self.s.port, "null"):
+            status, _ = self.s.api("POST", "/api/new", {"path": "by-origin", "dir": True}, Origin=origin)
+            self.assertEqual(status, 403, origin)
+            self.assertEqual(self.s.api("GET", "/api/info", Origin=origin)[0], 403, origin)
+        self.assertFalse(os.path.exists(os.path.join(self.s.root, "by-origin")))
+        same = "http://127.0.0.1:%d" % self.s.port
+        self.assertEqual(self.s.api("GET", "/api/info", Origin=same)[0], 200)
+
+    def test_preview_port_origin_refused_on_api(self):
+        """A page served from the preview port is the user's own code: it must not drive the editor."""
+        preview = "http://127.0.0.1:%d" % self.s.preview_port
+        status, _ = self.s.api("POST", "/api/console", {"kind": "shell", "command": "touch pwned", "dir": ""}, Origin=preview)
+        self.assertEqual(status, 403)
+        self.assertEqual(self.s.api("GET", "/api/tree", Origin=preview)[0], 403)
+        self.assertEqual(self.s.api("GET", "/api/tree", Origin="http://localhost:%d" % self.s.preview_port)[0], 403)
+        time.sleep(0.3)
+        self.assertFalse(os.path.exists(os.path.join(self.s.root, "pwned")))
+
+    def test_missing_custom_header_refused(self):
+        status, _ = self.s.api("POST", "/api/new", {"path": "no-header", "dir": True}, **{"X-PocketCode": None})
+        self.assertEqual(status, 403)
+        self.assertEqual(self.s.api("GET", "/api/info", **{"X-PocketCode": None})[0], 403)
+        self.assertEqual(self.s.api("GET", "/api/info", **{"X-PocketCode": "0"})[0], 403)
+        self.assertFalse(os.path.exists(os.path.join(self.s.root, "no-header")))
+
+    def test_preview_port_refuses_post(self):
+        status, _, _ = self.s.request("POST", "/api/new", {"path": "via-preview", "dir": True}, port=self.s.preview_port)
+        self.assertEqual(status, 405)
+        self.assertFalse(os.path.exists(os.path.join(self.s.root, "via-preview")))
+
+
+class Escapes(SecurityTest):
+    """../ and symbolic links that point out of the projects folder."""
+
+    def setUp(self):
+        self.secret = os.path.join(self.s.outside, "secret.txt")
+        with open(self.secret, "w") as handle:
+            handle.write("TOP SECRET\n")
+        self.link = os.path.join(self.s.root, "link")
+        if not os.path.lexists(self.link):
+            os.symlink(self.s.outside, self.link)
+        self.write("inside/ok.txt", "fine\n")
+
+    def assertSecretUntouched(self):
+        with open(self.secret) as handle:
+            self.assertEqual(handle.read(), "TOP SECRET\n")
+
+    def test_read(self):
+        self.assertEqual(self.s.api("GET", "/api/file?path=inside/ok.txt")[0], 200)
+        for path in ("../outside/secret.txt", "inside/../../outside/secret.txt", "link/secret.txt", "/../outside/secret.txt"):
+            status, body = self.s.api("GET", "/api/file?path=" + path)
+            self.assertIn(status, (403, 404), path)
+            self.assertNotIn("TOP SECRET", json.dumps(body), path)
+        status, raw, _ = self.s.request("GET", "/download/link/secret.txt")
+        self.assertIn(status, (403, 404))
+        self.assertNotIn(b"TOP SECRET", raw)
+        status, raw, _ = self.s.request("GET", "/download/..%2Foutside%2Fsecret.txt")
+        self.assertNotIn(b"TOP SECRET", raw)
+
+    def test_write(self):
+        self.assertEqual(self.s.api("POST", "/api/file", {"path": "inside/new.txt", "text": "x"})[0], 200)
+        for path in ("../outside/secret.txt", "link/secret.txt", "link/new.txt"):
+            status, _ = self.s.api("POST", "/api/file", {"path": path, "text": "overwritten"})
+            self.assertEqual(status, 403, path)
+        self.assertSecretUntouched()
+        self.assertFalse(os.path.exists(os.path.join(self.s.outside, "new.txt")))
+
+    def test_rename(self):
+        self.write("inside/move-me.txt", "m\n")
+        for source, target in (("inside/move-me.txt", "../outside/moved.txt"), ("inside/move-me.txt", "link/moved.txt"),
+                               ("link/secret.txt", "inside/stolen.txt"), ("../outside/secret.txt", "inside/stolen.txt")):
+            status, _ = self.s.api("POST", "/api/rename", {"from": source, "to": target})
+            self.assertEqual(status, 403, (source, target))
+        self.assertFalse(os.path.exists(os.path.join(self.s.outside, "moved.txt")))
+        self.assertFalse(os.path.exists(os.path.join(self.s.root, "inside", "stolen.txt")))
+        self.assertSecretUntouched()
+        self.assertEqual(self.s.api("POST", "/api/rename", {"from": "inside/move-me.txt", "to": "inside/moved.txt"})[0], 200)
+
+    def test_delete(self):
+        for path in ("../outside/secret.txt", "link/secret.txt", "inside/../../outside/secret.txt"):
+            status, _ = self.s.api("POST", "/api/delete", {"path": path})
+            self.assertEqual(status, 403, path)
+        self.assertSecretUntouched()
+
+    def test_delete_link_removes_only_the_link(self):
+        other = os.path.join(self.s.root, "link2")
+        os.symlink(self.s.outside, other)
+        self.assertEqual(self.s.api("POST", "/api/delete", {"path": "link2"})[0], 200)
+        self.assertFalse(os.path.lexists(other))
+        self.assertSecretUntouched()
+
+    def test_zip(self):
+        status, raw, _ = self.s.request("GET", "/zip/")
+        self.assertEqual(status, 200)
+        self.assertEqual(raw[:2], b"PK")
+        self.assertNotIn(b"TOP SECRET", raw)
+        import io
+        import zipfile
+        names = zipfile.ZipFile(io.BytesIO(raw)).namelist()
+        self.assertFalse([n for n in names if "secret" in n], names)
+        for path in ("/zip/link", "/zip/..", "/zip/..%2Foutside"):
+            status, raw, _ = self.s.request("GET", path)
+            self.assertNotEqual(status, 200, path)
+            self.assertNotIn(b"TOP SECRET", raw, path)
+
+    def test_preview_port(self):
+        status, raw, _ = self.s.request("GET", "/link/secret.txt", headers={}, port=self.s.preview_port)
+        self.assertEqual(status, 403)
+        self.assertNotIn(b"TOP SECRET", raw)
+        status, raw, _ = self.s.request("GET", "/../outside/secret.txt", headers={}, port=self.s.preview_port)
+        self.assertNotIn(b"TOP SECRET", raw)
+        self.assertEqual(self.s.request("GET", "/inside/ok.txt", headers={}, port=self.s.preview_port)[0], 200)
+
+
+class LabJson(unittest.TestCase):
+    """What PocketLearn sends is checked before anything is written or run."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.server = load_server_module()
+
+    def good(self):
+        return {"id": "t-lab", "title": "T", "course": "python", "file": "main.py", "starter": "",
+                "tests": [{"name": "one", "stdin": "", "args": [], "stdout": "x\n"}]}
+
+    def refused(self, lab, lab_id="t-lab"):
+        with self.assertRaises(self.server.ApiError):
+            self.server.valid_lab(lab, lab_id)
+
+    def test_control(self):
+        self.assertEqual(self.server.valid_lab(self.good(), "t-lab")["file"], "main.py")
+
+    def test_malformed(self):
+        self.refused("not a lab")
+        self.refused([])
+        self.refused(None)
+        self.refused(self.good(), "other-id")
+        for name in ("../evil.py", "a/b.py", ".bashrc", "x.exe", "", None, "a" * 50 + ".py"):
+            lab = self.good()
+            lab["file"] = name
+            self.refused(lab)
+        for tests in ([], None, "x", [{"name": "n"}], [{"stdout": "x"}], ["x"],
+                      [{"name": "n", "stdout": "x", "args": "not a list"}], [{"name": "n", "stdout": "x", "args": [1]}],
+                      [{"name": "n", "contains": "("}], [{"name": "n", "query": "select 1", "rows": "x"}]):
+            lab = self.good()
+            lab["tests"] = tests
+            self.refused(lab)
+        lab = self.good()
+        lab["tests"] = lab["tests"] * 31
+        self.refused(lab)
+
+
+if __name__ == "__main__":
+    unittest.main()
