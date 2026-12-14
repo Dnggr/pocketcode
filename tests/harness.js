@@ -72,7 +72,7 @@ async function waitFor(url, ms) {
   const end = Date.now() + ms;
   while (Date.now() < end) {
     const ok = await new Promise((resolve) => {
-      http.get(url, { headers: { "X-PocketCode": "1" } }, (r) => { r.resume(); resolve(r.statusCode === 200); }).on("error", () => resolve(false));
+      http.get(url, (r) => { r.resume(); resolve(r.statusCode === 200); }).on("error", () => resolve(false));
     });
     if (ok) { return; }
     await new Promise((r) => setTimeout(r, 100));
@@ -83,8 +83,16 @@ async function waitFor(url, ms) {
 async function start(options) {
   const labs = (options && options.labs) || [PY_LAB, ARGS_LAB, NOEOL_LAB];
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "pc-test-"));
+  const state = fs.mkdtempSync(path.join(os.tmpdir(), "pc-state-"));
   const learnPort = await freePort();
   const learn = http.createServer((req, res) => {
+    // A page on another site with a link to the editor, like PocketLearn's "Open in PocketCode".
+    if (req.url.startsWith("/link?to=")) {
+      const to = decodeURIComponent(req.url.slice("/link?to=".length));
+      res.writeHead(200, { "Content-Type": "text/html" });
+      res.end('<!doctype html><a id="go" href="' + to.replace(/"/g, "&quot;") + '">Open in PocketCode</a>');
+      return;
+    }
     const m = /^\/api\/labs\/([a-z0-9-]+)$/.exec(req.url);
     const lab = m && labs.find((l) => l.id === m[1]);
     res.writeHead(lab ? 200 : 404, { "Content-Type": "application/json" });
@@ -96,25 +104,33 @@ async function start(options) {
     POCKETCODE_LEARN_URL: "http://127.0.0.1:" + learnPort,
     PATH: path.join(REPO, "bin") + path.delimiter + process.env.PATH
   });
-  const server = spawn("python3", [path.join(REPO, "lite", "server.py"), "--port", String(port), "--root", root],
+  const previewPort = await freePort();
+  const server = spawn("python3", [path.join(REPO, "lite", "server.py"), "--port", String(port), "--preview-port", String(previewPort),
+    "--root", root, "--state-dir", state],
     { env, stdio: ["ignore", "ignore", "pipe"] });
   let serverErr = "";
   server.stderr.on("data", (d) => { serverErr += d; });
   const url = "http://127.0.0.1:" + port + "/";
-  await waitFor(url + "api/info", 10000);
+  await waitFor(url + "healthz", 10000);
+  const token = fs.readFileSync(path.join(state, "token"), "utf8").trim();
   const browser = await launch();
   const context = await browser.newContext({ viewport: { width: 393, height: 850 }, hasTouch: true, isMobile: true, deviceScaleFactor: 1 });
   const page = await context.newPage();
   const errors = [];
   page.on("pageerror", (e) => errors.push(e.message));
+  // Sign this browser in, as opening the address "pocketcode url" prints does.
+  if (!(options && options.signedOut)) {
+    await page.goto(url + "?token=" + token);
+  }
   return {
-    page, url, root, errors, context,
+    page, url, root, state, token, errors, context, browser, learnPort,
     serverLog: () => serverErr,
     async close() {
       await browser.close();
       server.kill();
       learn.close();
       fs.rmSync(root, { recursive: true, force: true });
+      fs.rmSync(state, { recursive: true, force: true });
     }
   };
 }

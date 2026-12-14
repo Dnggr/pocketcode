@@ -119,13 +119,14 @@ if command -v code-server >/dev/null 2>&1 || [ -d "$HOME/.local/share/code-serve
 fi
 echo
 if "$BIN_DIR/pocketcode" status 2>/dev/null | grep -q "running at"; then
-  echo "PocketCode is running the new version: reload http://127.0.0.1:8081"
+  echo "PocketCode is running the new version: reload the editor page."
+  echo "The editor now needs its key: if the page asks for it, run: pocketcode open"
   echo "Something wrong? pocketcode doctor"
 else
   echo "Next:"
   echo "  1. Open a new terminal (or run: source ~/.bashrc)"
   echo "  2. pocketcode start"
-  echo "  3. Open http://127.0.0.1:8081 in your browser"
+  echo "  3. pocketcode open   (opens the editor in your browser; pocketcode url prints its address)"
   echo "  4. Something wrong? pocketcode doctor"
 fi
 

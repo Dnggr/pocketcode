@@ -15,6 +15,7 @@ It is our own editor (PocketCode Lite, in `lite/`): a Python server that uses on
 > | **Windows installer** (`install-windows.ps1`) | Written, **never run on Windows** | PowerShell 7 parses it; 15 logic checks pass against a simulated `wsl` command. | Everything on real Windows. |
 > | **Launcher APK** | Done, **used on a real phone** | Android 12: the app starts the editor through Termux; key-row taps type without closing the keyboard; program input with Send; Back closes the files drawer instead of leaving the app. Found there and fixed: an HTML page handed to the browser (Brave) was refused as Forbidden, because browsers mark pages opened from another app as cross-site; page opens and downloads are now allowed, while scripts, frames and data requests from other sites are still refused. After the fix, confirmed on the phone: HTML opens in the browser, Download to phone and Back up all files work from inside the app. | Share; recovery after Android kills the page. |
 > | **Pocket Labs** (link from [PocketLearn](https://pocketlearn.vercel.app)) | Written | **Linux:** in Chromium the editor at `#lab=py-greeting` downloaded the lab (from a local build of the site), created `labs/py-greeting/greeting.py` and showed the lab bar; Check ran 2 tests (0 of 2 with the starter, 2 of 2 after the fix, then *Back to PocketLearn*). Against the live site, `/api/lab/open` and `/api/lab/check` for `c-sum` worked (starter: 0 of 4). All 28 labs checked with this server's checker (every solution passes, every starter fails). A program that prints forever is stopped after 1 MB (server stays at 27 MB); a silent endless loop after 10 s. | **The app part, on a phone:** `pocketcode://lab/<id>` opening the app (cold start, already open, Termux not yet running); Back to PocketLearn opening the browser. The APK has not been built with this change. |
+> | **Editor key (token)** (Dec 2026) | Server, command, page and sign-in page done; **app part written, not built** | **Linux, `bash tests/run.sh`:** without the key `/api` (GET and POST), `/download`, `/zip` answer 401 and nothing runs; a wrong key is refused; the key works by cookie or `X-PocketCode-Token` header; Host, Origin (including the preview port) and `X-PocketCode` are still checked with a valid key; the key file is 0600 and the same after a restart (also through `pocketcode start`/`stop`/`start`); `/?token=…` sets an HttpOnly SameSite=Strict cookie and redirects to `/` keeping `#lab=…` (Chromium); a link from another site (`localhost` → `127.0.0.1`) to `#lab=…` first gets the sign-in page (no cookie, as Strict requires), which recovers by itself and opens the lab; without the key the sign-in page shows `pocketcode url <lab>` and a paste box that keeps the lab; an old app (bridge present) is told to update; download links (`/api/ticket`) work without the cookie, only for that file and 5 minutes; `pocketcode url [lab]`, `lite --app-token KEY` (0600, last 5 kept), `pocketcode selftest` with the key. | The whole app side (APK not built here: no Android SDK). On a phone: first start, app registering its key with a running server, old app + new server, new app + old server, downloads handed to the browser, a Chrome home-screen icon after a restart. `pocketcode open` (only tested as far as printing). |
 > | **Labs and polish** (Dec 2026) | Done | **Linux, Chromium at 393 px and 360 px with touch, `bash tests/run.sh` (all pass):** the language picker is never covered (New file and Output move into ⚙ below 420 px); a failed lab test shows Expected and *Your program gave* line by line with the first different line marked and said in words; **Run with this input** runs that test's input and arguments through ▶ (arguments with spaces and quotes arrive unchanged); hints open one at a time and stay open after a reload; every file reopens at its cursor and scroll, also when it got shorter; ⚙ → **Help** has Update, Start/stop, Something is wrong (Run here for status, doctor, selftest; never for update/start/stop/restart), First install, the app and Pocket Labs, and shows the installed version; `pocketcode update` lists what is new (up to 15, then *and N more*). PocketLearn (its branch `labs-next-in-pocketcode`): the *Solved in PocketCode* box offers **Next lab → Open in PocketCode** (Android: app link; desktop: editor tab); type check, lint and build pass. | All of it on a real phone; the Help version line after a real `pocketcode update` (the installer writes `VERSION`). PocketLearn change is not deployed. |
 
 ---
@@ -35,7 +36,7 @@ bash pocketcode/installer/install-termux.sh
 pocketcode start
 ```
 
-4. Install the PocketCode app (below), or open `http://127.0.0.1:8081` in Chrome.
+4. Install the PocketCode app (below), or open the address `pocketcode start` prints in Chrome. It looks like `http://127.0.0.1:8081/?token=…`: the end is the editor's key. Chrome remembers it, so you only do this once; `pocketcode url` prints it again.
 
 **Installed from the old `claude/trusting-thompson-jlv1if` branch?** Move to `main` once: `cd ~/pocketcode && git fetch origin && git checkout main && git pull && bash installer/install-termux.sh`. After that `pocketcode update` follows `main`.
 
@@ -55,7 +56,7 @@ It does **not** replace Termux: Android does not let an app run downloaded progr
 
 Inside the app the phone's **Back** button closes whatever is open (menu, dialog, files, settings, find bar, output) before it hides the app. **Share…** opens the phone's share sheet. The screen stays on while a program runs, and a long run ends with a short buzz.
 
-**No APK? Install it from Chrome instead.** With `pocketcode start` running, open `http://127.0.0.1:8081` in Chrome, then tap **⋮ → Add to Home screen → Install**. You get a PocketCode icon that opens the editor full screen, without the browser bar. Unlike the APK it cannot start PocketCode by itself: if it shows "This site can't be reached", run `pocketcode start` in Termux first.
+**No APK? Install it from Chrome instead.** With `pocketcode start` running, open the address it prints (`pocketcode url` prints it again) in Chrome, then tap **⋮ → Add to Home screen → Install**. You get a PocketCode icon that opens the editor full screen, without the browser bar. Unlike the APK it cannot start PocketCode by itself: if it shows "This site can't be reached", run `pocketcode start` in Termux first.
 
 Notes:
 - It is a debug-signed test build. If Android refuses to install a newer build over an older one, uninstall the old PocketCode app first. Your code lives in Termux and is not affected.
@@ -73,7 +74,7 @@ source ~/.bashrc
 pocketcode start
 ```
 
-Then open `http://127.0.0.1:8081`.
+Then open the address it prints (`pocketcode open` does that for you).
 
 **Windows 10/11:** PocketCode runs inside WSL2 (Ubuntu), because it runs programs through a Linux terminal. In PowerShell, from the folder that holds the script:
 
@@ -81,7 +82,7 @@ Then open `http://127.0.0.1:8081`.
 powershell -ExecutionPolicy Bypass -File install-windows.ps1
 ```
 
-It installs WSL2 and Ubuntu if they are missing (restart Windows and run it again when it asks), then runs the Linux installer inside Ubuntu. Then in Ubuntu run `pocketcode start` and open `http://127.0.0.1:8081` in your Windows browser.
+It installs WSL2 and Ubuntu if they are missing (restart Windows and run it again when it asks), then runs the Linux installer inside Ubuntu. Then in Ubuntu run `pocketcode start` and open the address it prints in your Windows browser.
 
 ---
 
@@ -89,7 +90,7 @@ It installs WSL2 and Ubuntu if they are missing (restart Windows and run it agai
 
 [PocketLearn](https://pocketlearn.vercel.app) teaches the fundamentals of every language here. Its **Pocket Labs** open in PocketCode: tap **Open in PocketCode** on a lab page and the app opens the editor with the lab's file in `~/projects/labs/<lab>/`. The bar above the editor has **Task** (what to do, hints) and **Check** (runs the lab's tests on the phone). When every test passes, **Back to PocketLearn** opens the lab in your browser, which saves it to your PocketLearn account. Opening a lab again keeps your work.
 
-The link carries only the lab's name; PocketCode downloads the lab from `https://pocketlearn.vercel.app/api/labs/<name>` (`POCKETCODE_LEARN_URL` changes the address). Without the app, open `http://127.0.0.1:8081/#lab=<name>` in the browser.
+The link carries only the lab's name; PocketCode downloads the lab from `https://pocketlearn.vercel.app/api/labs/<name>` (`POCKETCODE_LEARN_URL` changes the address). Without the app, open `http://127.0.0.1:8081/#lab=<name>` in a browser that is signed in to the editor (see *The editor's key* below); otherwise the page shows `pocketcode url <name>`, which prints the address with the key and the lab.
 
 ## Using the editor
 
@@ -139,7 +140,9 @@ clang is about 300 MB once installed. On a phone short of space, install without
 
 | Command | What it does |
 |---|---|
-| `pocketcode start` | Start the editor in the background and print the address (`http://127.0.0.1:8081`). Plain `pocketcode` does the same. |
+| `pocketcode start` | Start the editor in the background and print its address with the key (`http://127.0.0.1:8081/?token=…`). Plain `pocketcode` does the same. |
+| `pocketcode url [lab]` | Print the address with the key, optionally with `#lab=<lab>`. Open it once in a browser to sign that browser in |
+| `pocketcode open [lab]` | Start if needed, then open that address in the browser (`termux-open-url`, `wslview` or `xdg-open`) |
 | `pocketcode stop` | Stop it (and any full IDE left running from an older PocketCode) |
 | `pocketcode restart` | Stop, then start |
 | `pocketcode status` | Running or not, where your files are, where the log is |
@@ -187,6 +190,7 @@ pocketcode/
 - `pocketcode start` runs `lite/server.py` as a background process. It listens on `127.0.0.1:8081` (the editor) and `127.0.0.1:8082` (your own web pages).
 - The page talks to the server over a small JSON API. Programs run in a pseudo-terminal, so `input()` and progress lines behave as in a terminal. Output streams to the page by long polling.
 - The app is a WebView on `127.0.0.1:8081`. It starts the server through Termux's run-command service when it is not answering, and gives the page what a WebView lacks: the clipboard, the share sheet and keeping the screen on.
+- The editor's key lives in `~/.local/state/pocketcode/token` (made once, readable by you only, kept across restarts). The app cannot read Termux's files, so it makes its own key, keeps it in its private storage, and registers it by running `pocketcode lite --app-token KEY` through Termux (kept in `~/.local/state/pocketcode/app-tokens`).
 
 A single APK with Python and the compilers inside is deliberately not attempted: Android blocks apps from running downloaded binaries, which is why the editor runs in Termux.
 
@@ -202,6 +206,15 @@ A single APK with Python and the compilers inside is deliberately not attempted:
 
 ## Security and licensing
 
-- The editor listens on `127.0.0.1` only and has no password. It refuses requests that come from web pages on other sites. Your own HTML files are served from a second port (8082): for the browser that is a different site, so their scripts cannot call the editor on port 8081. Other apps on the same device can still reach it.
+### The editor's key
+
+- The editor listens on `127.0.0.1` only. Other apps on the phone can reach that address, so the editor, its API and downloads need a key: `pocketcode start` and `pocketcode url` print the address with it (`http://127.0.0.1:8081/?token=…`). Opening it once stores the key in an HttpOnly, SameSite=Strict cookie and removes it from the address bar. The key is kept across restarts, so open tabs and home-screen icons keep working. To make a new key (for example after sharing the address by mistake): delete `~/.local/state/pocketcode/token` and run `pocketcode restart`; every browser then has to open the new address once.
+- Without the key the page explains how to get in (and keeps a `#lab=` link). `/healthz` needs no key, so `pocketcode` and the app can see whether the editor runs.
+- The key is not the only check: requests from web pages on other origins are refused (Origin, `Sec-Fetch-Site` and a custom header). Your own HTML files are served from a second port (8082): for the browser that is a different origin (the same site, since cookies do not care about ports), so their scripts are refused by the editor on port 8081 even though the browser sends the cookie along.
+- The preview port (8082) needs no key: it serves the files in your projects folder to any app on the phone, like a local web server.
+- Downloads ("Download to phone", "Back up all files") use a link that works for 5 minutes for that one file, because the app hands them to the phone's browser, which does not have the app's key.
+- **App and Termux of different ages:** a new app with an older PocketCode in Termux just works (without the clipboard and share bridges until you run `pocketcode update`). An old app with a new PocketCode shows a page that says to update the app.
+
+### Other
 - Keep secrets in `.env` and keep `.env` in `.gitignore`.
 - CodeMirror 5 (in `lite/web/vendor/`) is MIT licensed.

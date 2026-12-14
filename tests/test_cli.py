@@ -29,6 +29,77 @@ class Help(unittest.TestCase):
 
 
 
+def free_port():
+    import socket
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+class Key(unittest.TestCase):
+    """pocketcode url prints the address with the key; the app registers its own key."""
+
+    def setUp(self):
+        self.home = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.home, True)
+        self.state = os.path.join(self.home, ".local", "state", "pocketcode")
+        os.environ["POCKETCODE_LITE_PORT"] = str(free_port())   # nothing answers there
+        self.addCleanup(os.environ.pop, "POCKETCODE_LITE_PORT", None)
+
+    def test_url(self):
+        code, out = run(["url"], self.home)
+        self.assertEqual(code, 1)
+        self.assertIn("pocketcode start", out)
+        os.makedirs(self.state)
+        with open(os.path.join(self.state, "token"), "w") as handle:
+            handle.write("k" * 43 + "\n")
+        port = os.environ["POCKETCODE_LITE_PORT"]
+        code, out = run(["url"], self.home)
+        self.assertEqual((code, out.strip()), (0, "http://127.0.0.1:%s/?token=%s" % (port, "k" * 43)))
+        code, out = run(["url", "py-greeting"], self.home)
+        self.assertEqual(out.strip(), "http://127.0.0.1:%s/?token=%s#lab=py-greeting" % (port, "k" * 43))
+        code, out = run(["url", "../x"], self.home)
+        self.assertEqual(code, 1)
+
+    def test_start_prints_address_with_key(self):
+        share = os.path.join(self.home, ".local", "share", "pocketcode")
+        os.makedirs(share)
+        os.symlink(os.path.join(REPO, "lite"), os.path.join(share, "lite"))
+        os.makedirs(os.path.join(self.home, "projects"))
+        self.addCleanup(run, ["stop"], self.home)
+        code, out = run(["start"], self.home)
+        self.assertEqual(code, 0, out)
+        with open(os.path.join(self.state, "token")) as handle:
+            token = handle.read().strip()
+        self.assertIn("Open: http://127.0.0.1:%s/?token=%s" % (os.environ["POCKETCODE_LITE_PORT"], token), out)
+        self.assertEqual(os.stat(os.path.join(self.state, "token")).st_mode & 0o777, 0o600)
+        code, again = run(["start"], self.home)
+        self.assertIn("already running", again)
+        self.assertIn("?token=" + token, again)
+        code, out = run(["stop"], self.home)
+        self.assertIn("stopped", out)
+        code, out = run(["start"], self.home)   # a restart keeps the key: open tabs stay signed in
+        self.assertIn("?token=" + token, out)
+
+    def test_app_token_registered(self):
+        app = "a" * 40
+        run(["lite", "--app-token", app], self.home)   # the start itself fails here: not installed
+        path = os.path.join(self.state, "app-tokens")
+        with open(path) as handle:
+            self.assertEqual(handle.read(), app + "\n")
+        self.assertEqual(os.stat(path).st_mode & 0o777, 0o600)
+        run(["lite", "--app-token", app], self.home)
+        for n in range(6):
+            run(["lite", "--app-token", "%s%d" % ("b" * 40, n)], self.home)
+        with open(path) as handle:
+            kept = handle.read().split()
+        self.assertEqual(kept, ["%s%d" % ("b" * 40, n) for n in range(1, 6)])
+        for bad in ("short", "x" * 40 + ";rm", ""):
+            code, out = run(["lite", "--app-token", bad], self.home)
+            self.assertEqual(code, 1, bad)
+            self.assertIn("key PocketCode does not accept", out)
+
+
 def git(cwd, *args):
     env = dict(os.environ, GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@t", GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@t")
     subprocess.run(["git", "-C", cwd] + list(args), check=True, capture_output=True, env=env)

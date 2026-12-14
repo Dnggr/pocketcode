@@ -20,6 +20,7 @@
     }
     return fetch(path, options).then(function (response) {
       keepBytes -= kept;
+      if (response.status === 401) { signInAgain(); }
       return response.json().catch(function () { return { error: "Bad answer from the server." }; }).then(function (data) {
         if (!response.ok || data.error) {
           var problem = new Error(data.error || "Request failed (" + response.status + ")");
@@ -30,10 +31,27 @@
       });
     }, function () {
       keepBytes -= kept;
-      var error = new Error("PocketCode is not answering. In Termux run: pocketcode lite");
+      var error = new Error("PocketCode is not answering. In Termux run: pocketcode start");
       error.offline = true;
       throw error;
     });
+  }
+  // The key in this browser's cookie is no longer valid (the key file was made again): the
+  // sign-in page explains how to get the new address. Once per page load, never in a loop.
+  var signingIn = false;
+  function signInAgain() {
+    if (signingIn) { return; }
+    signingIn = true;
+    try {
+      if (sessionStorage.getItem("pocketcode-signin") === "1") { return; }
+      sessionStorage.setItem("pocketcode-signin", "1");
+    } catch (error) { /* storage blocked: just reload */ }
+    location.replace("/" + location.hash);
+  }
+  // Downloads go through a short-lived link: inside the app they open in the phone's browser,
+  // which does not have the editor's key.
+  function download(address) {
+    post("/api/ticket", { path: address }).then(function (answer) { location.href = answer.url; }).catch(fail);
   }
   var get = function (path) { return api("GET", path); };
   var post = function (path, body) { return api("POST", path, body || {}); };
@@ -1212,10 +1230,10 @@
       }]);
     }
     if (entry.dir) {
-      items.unshift(["Download as zip", function () { location.href = "/zip/" + path.split("/").map(q).join("/"); }]);
+      items.unshift(["Download as zip", function () { download("/zip/" + path); }]);
     }
     if (!entry.dir) {
-      items.unshift(["Download to phone", function () { location.href = "/download/" + path.split("/").map(q).join("/"); }]);
+      items.unshift(["Download to phone", function () { download("/download/" + path); }]);
     }
     if (!entry.dir && /\.(html?|svg|png|jpe?g|gif|pdf|txt|json|csv)$/i.test(entry.name)) {
       items.unshift(["Open in browser", function () {
@@ -1292,7 +1310,7 @@
         var address = (info.learnUrl || "https://pocketlearn.vercel.app") + "/labs";
         if (window.PocketCodeClipboard || !window.open(address, "_blank")) { location.href = address; }
       }],
-      ["zip", "Back up all files", "Save all projects to the phone as a .zip", function () { location.href = "/zip/"; }],
+      ["zip", "Back up all files", "Save all projects to the phone as a .zip", function () { download("/zip/"); }],
       ["?", "Help", "Update, start, fix problems, what each button does", showHelp]
     ];
     // On small phones these two buttons are not in the top bar (see app.css).
@@ -1788,7 +1806,9 @@
     ]));
     body.appendChild(helpSection("Start, stop, restart", false, [
       info.termux ? "The PocketCode app starts the editor for you. If the page does not load, type these in Termux." : "Type these in a terminal.",
-      helpCommand("pocketcode start"), helpCommand("pocketcode stop"), helpCommand("pocketcode restart"), helpCommand("pocketcode status")
+      helpCommand("pocketcode start"), helpCommand("pocketcode stop"), helpCommand("pocketcode restart"), helpCommand("pocketcode status"),
+      "Another browser, or a home-screen icon, asks for the editor's key: this prints the address with the key. Open it there once.",
+      helpCommand("pocketcode url")
     ]));
     body.appendChild(helpSection("Something is wrong", false, [
       "Doctor checks Python, the languages and the editor: every line is PASS or FAIL, and a FAIL says how to fix it.",
@@ -2141,6 +2161,9 @@
 
   // ------------------------------------------------------------------ start
 
+  // Signed in: the sign-in page's "?signed-in=1" has done its job.
+  try { sessionStorage.removeItem("pocketcode-signin"); } catch (error) { /* ignore */ }
+  if (location.search) { history.replaceState(null, "", location.pathname + location.hash); }
   get("/api/info").then(function (answer) {
     info = answer;
     $("pip-hint").textContent = info.termux

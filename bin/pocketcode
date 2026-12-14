@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# pocketcode: start | stop | restart | status | update | doctor | selftest | remove-ide
+# pocketcode: start | stop | restart | status | url | open | update | doctor | selftest | remove-ide
 #
 # PocketCode is one small editor, PocketCode Lite (lite/server.py), at http://127.0.0.1:8081.
 set -euo pipefail
@@ -20,6 +20,9 @@ RUN_DIR="$HOME/.local/state/pocketcode"
 LITE_DIR="$SHARE/lite"
 LITE_PID_FILE="$RUN_DIR/lite.pid"
 LITE_LOG_FILE="$RUN_DIR/lite.log"
+# The editor's key (made by the server, readable by you only) and the keys the app registered.
+TOKEN_FILE="$RUN_DIR/token"
+APP_TOKENS_FILE="$RUN_DIR/app-tokens"
 LITE_PORT="${POCKETCODE_LITE_PORT:-8081}"
 PROJECTS="${POCKETCODE_PROJECTS:-$HOME/projects}"
 # Written by the installer: the folder of the PocketCode source it was run from.
@@ -29,6 +32,37 @@ OLD_IDE_PID_FILE="$RUN_DIR/code-server.pid"
 
 python_bin() { command -v python3 2>/dev/null || command -v python 2>/dev/null || true; }
 lite_url() { echo "http://127.0.0.1:$LITE_PORT"; }
+# The address with the key: opening it once signs that browser in. lite_key_url [lab-id]
+lite_key_url() {
+  local token
+  token=$(cat "$TOKEN_FILE" 2>/dev/null || true)
+  [ -n "$token" ] || return 1
+  echo "$(lite_url)/?token=$token${1:+#lab=$1}"
+}
+print_open() {
+  local address
+  if address=$(lite_key_url); then
+    echo "       Open: $address"
+    echo "       (the address has the editor's key: do not share it. The app does not need it.)"
+  else
+    echo "       Open: $(lite_url)"
+  fi
+}
+# The PocketCode app makes its own key and registers it here (the app cannot read Termux's files).
+register_app_token() { # register_app_token <key>
+  local token=$1 tmp
+  case "$token" in *[!A-Za-z0-9_-]*) echo "[FAIL] The app sent a key PocketCode does not accept."; return 1 ;; esac
+  if [ "${#token}" -lt 32 ] || [ "${#token}" -gt 128 ]; then
+    echo "[FAIL] The app sent a key PocketCode does not accept."
+    return 1
+  fi
+  mkdir -p "$RUN_DIR"
+  chmod 700 "$RUN_DIR" 2>/dev/null || true
+  grep -qxF "$token" "$APP_TOKENS_FILE" 2>/dev/null && return 0
+  tmp=$(umask 077 && mktemp "$RUN_DIR/.app-tokens.XXXXXX")
+  { grep -vxF "$token" "$APP_TOKENS_FILE" 2>/dev/null || true; echo "$token"; } | tail -n 5 >"$tmp"
+  mv -f "$tmp" "$APP_TOKENS_FILE"
+}
 
 # True only when the saved process ID is alive AND still belongs to PocketCode. The PID file
 # survives a reboot, after which the same number can belong to any other program.
@@ -131,7 +165,8 @@ cmd_start() {
   local py
   if lite_answers; then
     lite_adopt || true
-    echo "[ OK ] PocketCode is already running. Open: $(lite_url)"
+    echo "[ OK ] PocketCode is already running."
+    print_open
     return 0
   fi
   py=$(python_bin)
@@ -158,14 +193,15 @@ cmd_start() {
   # --daemon: the server detaches itself, so it keeps running after this command (or the
   # launcher app's request that ran it) has finished. It writes its own PID file.
   rm -f "$LITE_PID_FILE"
-  if ! "$py" "$LITE_DIR/server.py" --port "$LITE_PORT" --daemon --pidfile "$LITE_PID_FILE" --log "$LITE_LOG_FILE" >"$LITE_LOG_FILE" 2>&1; then
+  if ! "$py" "$LITE_DIR/server.py" --port "$LITE_PORT" --state-dir "$RUN_DIR" --daemon --pidfile "$LITE_PID_FILE" --log "$LITE_LOG_FILE" >"$LITE_LOG_FILE" 2>&1; then
     echo "[FAIL] PocketCode did not start:"
     tail -n 5 "$LITE_LOG_FILE" 2>/dev/null || true
     return 1
   fi
   for _ in $(seq 1 20); do
     if lite_healthy; then
-      echo "[ OK ] PocketCode started. Open: $(lite_url)"
+      echo "[ OK ] PocketCode started."
+      print_open
       echo "       Your files are in: $PROJECTS"
       return 0
     fi
@@ -205,10 +241,38 @@ cmd_stop() {
   echo "[ OK ] PocketCode stopped."
 }
 
+cmd_url() { # cmd_url [lab-id]
+  local lab=${1:-}
+  if [ -n "$lab" ] && ! [[ "$lab" =~ ^[a-z0-9][a-z0-9-]{0,59}$ ]]; then
+    echo "[FAIL] '$lab' is not a lab name (letters, digits and -)."
+    return 1
+  fi
+  if ! lite_key_url "$lab"; then
+    echo "[FAIL] PocketCode has no key yet. Run: pocketcode start" >&2
+    return 1
+  fi
+}
+
+# Start if needed, then open the editor (signed in) in the browser.
+cmd_open() { # cmd_open [lab-id]
+  local address opener
+  if ! lite_answers; then cmd_start || return 1; fi
+  address=$(cmd_url "${1:-}") || { echo "$address"; return 1; }
+  for opener in termux-open-url wslview xdg-open open; do
+    if command -v "$opener" >/dev/null 2>&1 && "$opener" "$address" >/dev/null 2>&1; then
+      echo "[ OK ] Opened the editor in the browser."
+      return 0
+    fi
+  done
+  echo "Open this address in your browser:"
+  echo "  $address"
+}
+
 cmd_status() {
   if lite_healthy; then
     lite_adopt || true
     echo "PocketCode: running at $(lite_url)"
+    if lite_key_url >/dev/null; then echo "Sign in:    $(lite_key_url)  (pocketcode url prints it)"; fi
   elif lite_running; then
     echo "PocketCode: starting (not answering yet)"
   else
@@ -385,7 +449,7 @@ cmd_selftest() {
   if ! lite_answers; then
     cmd_start || return 1
   fi
-  "$py" "$LITE_DIR/selftest.py" "$LITE_PORT"
+  "$py" "$LITE_DIR/selftest.py" "$LITE_PORT" "$TOKEN_FILE"
 }
 
 usage() {
@@ -396,6 +460,8 @@ Usage: pocketcode <command>
   stop        Stop it
   restart     Stop, then start (after changing settings or files by hand)
   status      Running or not, where your files are
+  url [lab]   Print the editor's address with its key (open it once in a browser to sign in)
+  open [lab]  Start if needed, then open the editor in the browser, signed in
   update      Download the latest PocketCode and install it
   doctor      Check Python, the languages and the editor (PASS/FAIL with the fix)
   selftest    Run every language through the editor on this device and report PASS/FAIL
@@ -410,7 +476,13 @@ USAGE
 }
 
 case "${1:-start}" in
-  start | lite) cmd_start ;;
+  start | lite)
+    # The app runs: pocketcode lite --app-token KEY
+    if [ "${2:-}" = "--app-token" ]; then register_app_token "${3:-}" || exit 1; fi
+    cmd_start
+    ;;
+  url) cmd_url "${2:-}" ;;
+  open) cmd_open "${2:-}" ;;
   stop) cmd_stop ;;
   restart) cmd_stop >/dev/null; cmd_start ;;
   status) cmd_status ;;

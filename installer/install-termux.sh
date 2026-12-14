@@ -140,7 +140,8 @@ fi
 if "$BIN_DIR/pocketcode" status 2>/dev/null | grep -q "running at"; then
   cat <<'NEXT'
 
-PocketCode is running the new version: reload http://127.0.0.1:8081 (or reopen the app).
+PocketCode is running the new version: reload the editor page (or reopen the app).
+The editor now needs its key: if the page asks for it, run: pocketcode url
 Something wrong? pocketcode doctor
 NEXT
 else
@@ -148,8 +149,8 @@ else
 
 Next:
   1. pocketcode start
-  2. Open http://127.0.0.1:8081 in Chrome, or install the PocketCode app (see the README):
-     one tap starts and opens the editor.
+  2. Install the PocketCode app (see the README): one tap starts and opens the editor.
+     Or open the address "pocketcode start" prints (it has the editor's key) in Chrome.
   3. Something wrong? pocketcode doctor
 NEXT
 fi

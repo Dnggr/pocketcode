@@ -34,17 +34,16 @@ def load_server_module():
 class Server:
     """lite/server.py in a subprocess on a temp projects folder, a temp state folder and free ports."""
 
-    def __init__(self):
+    def __init__(self, state=None):
         self.top = tempfile.mkdtemp(prefix="pc-sec-")
         self.root = os.path.join(self.top, "projects")
-        self.state = os.path.join(self.top, "state")
+        self.state = state or os.path.join(self.top, "state")
         self.outside = os.path.join(self.top, "outside")
         os.makedirs(self.root)
-        os.makedirs(self.state)
         os.makedirs(self.outside)
         self.port, self.preview_port = free_port(), free_port()
         command = ["python3", SERVER, "--port", str(self.port), "--preview-port", str(self.preview_port),
-                   "--root", self.root, "--samples", os.path.join(self.top, "no-samples")]
+                   "--root", self.root, "--samples", os.path.join(self.top, "no-samples"), "--state-dir", self.state]
         self.proc = subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         for _ in range(100):
             try:
@@ -166,6 +165,118 @@ class Requests(SecurityTest):
         status, _, _ = self.s.request("POST", "/api/new", {"path": "via-preview", "dir": True}, port=self.s.preview_port)
         self.assertEqual(status, 405)
         self.assertFalse(os.path.exists(os.path.join(self.s.root, "via-preview")))
+
+
+class Key(SecurityTest):
+    """The key (token): needed for the editor page, the API and downloads on the editor port."""
+
+    def no_key(self, **extra):
+        headers = {"X-PocketCode": "1"}
+        headers.update(extra)
+        return headers
+
+    def test_token_file_private_and_kept(self):
+        path = os.path.join(self.s.state, "token")
+        self.assertRegex(self.s.token, r"^[A-Za-z0-9_-]{32,}$")
+        self.assertEqual(os.stat(path).st_mode & 0o777, 0o600)
+        again = Server(state=self.s.state)   # a restart: the same key
+        try:
+            self.assertEqual(again.token, self.s.token)
+            self.assertEqual(again.api("GET", "/api/info")[0], 200)
+        finally:
+            again.close()
+
+    def test_api_needs_key(self):
+        for headers in (self.no_key(), self.no_key(Cookie="pocketcode_token=" + "x" * 43),
+                        self.no_key(**{"X-PocketCode-Token": self.s.token[:-1] + ("A" if self.s.token[-1] != "A" else "B")})):
+            self.assertEqual(self.s.request("GET", "/api/info", headers=headers)[0], 401)
+            self.assertEqual(self.s.request("GET", "/api/tree", headers=headers)[0], 401)
+            status, _, _ = self.s.request("POST", "/api/console", {"kind": "shell", "command": "touch nokey", "dir": ""}, headers=headers)
+            self.assertEqual(status, 401)
+        time.sleep(0.3)
+        self.assertFalse(os.path.exists(os.path.join(self.s.root, "nokey")))
+        # The same requests with the key, by header or by cookie.
+        self.assertEqual(self.s.request("GET", "/api/info", headers=self.no_key(**{"X-PocketCode-Token": self.s.token}))[0], 200)
+        self.assertEqual(self.s.request("GET", "/api/info", headers=self.no_key(Cookie="a=b; pocketcode_token=" + self.s.token))[0], 200)
+
+    def test_key_does_not_replace_other_checks(self):
+        self.assertEqual(self.s.api("GET", "/api/info", Origin="http://127.0.0.1:%d" % self.s.preview_port)[0], 403)
+        self.assertEqual(self.s.api("GET", "/api/info", **{"X-PocketCode": None})[0], 403)
+        self.assertEqual(self.s.request("GET", "/api/info", host="evil.example")[0], 403)
+
+    def test_downloads_need_key(self):
+        self.write("inside/data.txt", "DATA\n")
+        for path in ("/download/inside/data.txt", "/zip/", "/zip/inside"):
+            status, raw, _ = self.s.request("GET", path, headers={})
+            self.assertEqual(status, 401, path)
+            self.assertNotIn(b"DATA", raw)
+            self.assertEqual(self.s.request("GET", path)[0], 200, path)
+
+    def test_download_ticket(self):
+        self.write("inside/data.txt", "DATA\n")
+        status, answer = self.s.api("POST", "/api/ticket", {"path": "/download/inside/data.txt"})
+        self.assertEqual(status, 200, answer)
+        status, raw, _ = self.s.request("GET", answer["url"], headers={})   # the phone's browser: no cookie
+        self.assertEqual((status, raw), (200, b"DATA\n"))
+        ticket = answer["url"].split("?ticket=")[1]
+        self.write("inside/other.txt", "OTHER\n")
+        self.assertEqual(self.s.request("GET", "/download/inside/other.txt?ticket=" + ticket, headers={})[0], 401)
+        expires, signature = ticket.split(".")
+        self.assertEqual(self.s.request("GET", "/download/inside/data.txt?ticket=%s.%s" % (int(expires) + 1, signature), headers={})[0], 401)
+        self.assertEqual(self.s.request("GET", "/download/inside/data.txt?ticket=1.%s" % signature, headers={})[0], 401)
+        self.assertEqual(self.s.api("POST", "/api/ticket", {"path": "/api/info"})[0], 400)
+        status, answer = self.s.api("POST", "/api/ticket", {"path": "/zip/"})
+        status, raw, _ = self.s.request("GET", answer["url"], headers={})
+        self.assertEqual((status, raw[:2]), (200, b"PK"))
+
+    def test_page_and_sign_in(self):
+        status, raw, _ = self.s.request("GET", "/", headers={})
+        self.assertEqual(status, 401)
+        self.assertIn(b"pocketcode url", raw)
+        self.assertNotIn(b"app.js", raw)
+        status, raw, _ = self.s.request("GET", "/", headers={"Cookie": "pocketcode_token=" + self.s.token})
+        self.assertEqual(status, 200)
+        self.assertIn(b"app.js", raw)
+        status, raw, headers = self.s.request("GET", "/?token=" + self.s.token, headers={})
+        self.assertEqual(status, 302)
+        self.assertEqual(headers["Location"], "/")
+        cookie = headers["Set-Cookie"]
+        self.assertIn("pocketcode_token=" + self.s.token, cookie)
+        for part in ("HttpOnly", "SameSite=Strict", "Path=/"):
+            self.assertIn(part, cookie)
+        status, _, headers = self.s.request("GET", "/?token=" + "Z" * 43, headers={})
+        self.assertEqual(status, 401)
+        self.assertNotIn("Set-Cookie", headers)
+
+    def test_health_needs_no_key(self):
+        status, raw, _ = self.s.request("GET", "/healthz", headers={})
+        self.assertEqual(status, 200)
+        health = json.loads(raw)
+        self.assertEqual(health["app"], "pocketcode-lite")
+        self.assertEqual(health["pid"], self.s.proc.pid)
+        self.assertNotIn(self.s.token, raw.decode())
+        self.assertEqual(json.loads(self.s.request("GET", "/auth/status", headers={})[1]), {"ok": False})
+        self.assertEqual(json.loads(self.s.request("GET", "/auth/status")[1]), {"ok": True})
+
+    def test_app_key(self):
+        """The app registers its own key through "pocketcode lite --app-token KEY"; the server
+        reads the file again, so it works while the server is already running."""
+        import hashlib
+        import hmac
+        app = "A" * 20 + "pp-key_" + "b" * 20
+        challenge = "c" * 32
+        status, raw, _ = self.s.request("GET", "/healthz?challenge=" + challenge, headers={})
+        self.assertEqual(json.loads(raw)["proofs"], [])
+        self.assertEqual(self.s.request("GET", "/api/info", headers=self.no_key(**{"X-PocketCode-Token": app}))[0], 401)
+        with open(os.path.join(self.s.state, "app-tokens"), "w") as handle:
+            handle.write("old-junk\n" + app + "\n")
+        self.assertEqual(self.s.request("GET", "/api/info", headers=self.no_key(**{"X-PocketCode-Token": app}))[0], 200)
+        self.assertEqual(self.s.request("GET", "/?token=" + app, headers={})[0], 302)
+        raw = self.s.request("GET", "/healthz?challenge=" + challenge, headers={})[1]
+        proof = hmac.new(app.encode(), challenge.encode(), hashlib.sha256).hexdigest()
+        self.assertEqual(json.loads(raw)["proofs"], [proof])
+        os.remove(os.path.join(self.s.state, "app-tokens"))
+        self.assertEqual(self.s.request("GET", "/api/info", headers=self.no_key(**{"X-PocketCode-Token": app}))[0], 401)
 
 
 class Escapes(SecurityTest):

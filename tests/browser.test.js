@@ -202,6 +202,73 @@ test("help: commands with Copy and Run here", async (h) => {
   await h.page.waitForFunction(() => /PASS|FAIL/.test(document.querySelector("#out-body").innerText), null, { timeout: 30000 });
 });
 
+// ---------------------------------------------------------------- the key
+test("sign-in: without the key the page says how to get in and keeps the lab", async (h) => {
+  await h.context.clearCookies();
+  await h.page.goto("about:blank");
+  await h.page.goto(h.url + "#lab=t-hello");
+  await h.page.waitForSelector("#browser:not([hidden])");
+  assert.strictEqual(await h.page.textContent("#command"), "pocketcode url t-hello");
+  assert.ok(await h.page.isVisible("#lab-note"));
+  // Pasting the printed address signs in and opens the lab.
+  await h.page.fill("#address", "http://127.0.0.1:8081/?token=" + h.token);
+  await h.page.click("#paste button");
+  await h.page.waitForSelector("#lab-bar:not([hidden])", { timeout: 15000 });
+  assert.ok(!h.page.url().includes("token"), h.page.url());
+});
+
+test("sign-in: the address with the key keeps #lab across the redirect", async (h) => {
+  await h.context.clearCookies();
+  await h.page.goto(h.url + "?token=" + h.token + "#lab=t-hello");
+  await h.page.waitForSelector("#lab-bar:not([hidden])", { timeout: 15000 });
+  assert.ok(!h.page.url().includes("token"), h.page.url());
+  const cookies = await h.context.cookies(h.url);
+  const key = cookies.find((c) => c.name === "pocketcode_token");
+  assert.ok(key && key.httpOnly && key.sameSite === "Strict", JSON.stringify(cookies));
+});
+
+test("sign-in: a link from another site opens the lab when signed in", async (h) => {
+  // localhost and 127.0.0.1 are different sites, so the SameSite=Strict cookie is left out of
+  // this navigation, as with PocketLearn's link; the sign-in page must recover by itself.
+  const target = h.url + "#lab=t-hello";
+  const pages = [];
+  h.page.on("response", (r) => { if (r.request().resourceType() === "document") { pages.push(r.status() + " " + r.url()); } });
+  await h.page.goto("http://localhost:" + h.learnPort + "/link?to=" + encodeURIComponent(target));
+  await h.page.click("#go");
+  await h.page.waitForSelector("#lab-bar:not([hidden])", { timeout: 15000 });
+  // First the sign-in page (no cookie on the cross-site link), then the editor.
+  assert.deepStrictEqual(pages.slice(1), ["401 " + h.url, "200 " + h.url + "?signed-in=1"], pages.join(", "));
+  assert.strictEqual(h.page.url(), h.url, "address not cleaned up");
+});
+
+test("sign-in: a link from another site without the key shows the sign-in page", async (h) => {
+  await h.context.clearCookies();
+  await h.page.goto("http://localhost:" + h.learnPort + "/link?to=" + encodeURIComponent(h.url + "#lab=t-hello"));
+  await h.page.click("#go");
+  await h.page.waitForSelector("#browser:not([hidden])");
+  assert.strictEqual(await h.page.textContent("#command"), "pocketcode url t-hello");
+});
+
+test("sign-in: an old app is told to update", async (h) => {
+  await h.context.clearCookies();
+  await h.page.addInitScript(() => { window.PocketCodeClipboard = { readText: () => "", writeText: () => {} }; });
+  await h.page.goto(h.url);
+  await h.page.waitForSelector("#old-app:not([hidden])");
+  assert.ok((await h.page.textContent("#old-app")).includes("Update the PocketCode app"));
+});
+
+test("download: back up all files works through a ticket link", async (h) => {
+  await load(h);
+  await h.page.tap("#btn-settings");
+  const [file] = await Promise.all([
+    h.page.waitForEvent("download", { timeout: 15000 }),
+    h.page.locator("#tool-list .tool", { hasText: "Back up all files" }).tap()
+  ]);
+  const saved = await file.path();
+  assert.strictEqual(fs.readFileSync(saved).subarray(0, 2).toString(), "PK");
+  assert.ok(/\/zip\/\?ticket=\d+\.[0-9a-f]+$/.test(file.url()), file.url());
+});
+
 // ---------------------------------------------------------------- runner
 (async () => {
   const filter = process.argv[2] || "";

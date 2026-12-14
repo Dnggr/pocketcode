@@ -7,19 +7,24 @@ streams their output to the page, and installs Python packages.
 
 Usage:  python3 server.py [--port 8081] [--root ~/projects]
 
-It listens on 127.0.0.1 only. It has no password: anything that can reach
-this address on the device can run code as you. Requests from web pages on other sites are refused.
+It listens on 127.0.0.1 only. The editor and its API need a key (a token) that is made once and
+kept in a file only you can read (~/.local/state/pocketcode/token); `pocketcode url` prints the
+address with the key. Other apps on the phone can reach the port but not run code without the key.
+Requests from web pages on other origins (other sites, and your own pages on the preview port)
+are refused even with the key.
 """
 
 import argparse
 import codecs
 import hashlib
+import hmac
 import html
 import json
 import math
 import mimetypes
 import os
 import re
+import secrets
 import select
 import shlex
 import shutil
@@ -73,6 +78,7 @@ SKIP_NAMES = {"__pycache__", "node_modules", ".git"}
 ROOT = ""
 PORT = 8081
 PREVIEW_PORT = 8082
+STATE_DIR = os.environ.get("POCKETCODE_STATE") or os.path.join(os.path.expanduser("~"), ".local", "state", "pocketcode")
 
 # Added to HTML pages shown from the preview port: the page reloads itself after a save.
 RELOAD_SNIPPET = (
@@ -99,6 +105,100 @@ def safe_path(relative):
 
 def rel(full):
     return os.path.relpath(full, ROOT).replace(os.sep, "/")
+
+
+# ----------------------------------------------------------------------------- the key
+
+# Everything on 8081 except /healthz, the sign-in page and the page's static files needs the key.
+# The key is made once and kept, so open tabs and home-screen icons keep working after a restart.
+# The PocketCode app cannot read Termux's files: it makes its own key and registers it by running
+# "pocketcode lite --app-token KEY" through Termux, which adds it to APP_TOKENS_FILE.
+TOKEN = ""
+COOKIE = "pocketcode_token"
+TOKEN_SHAPE = re.compile(r"^[A-Za-z0-9_-]{32,128}$")
+TICKET_SECONDS = 300   # a download link handed to the phone's browser works this long
+_app_tokens = {"stamp": None, "tokens": ()}
+_app_tokens_lock = threading.Lock()
+
+
+def token_path():
+    return os.path.join(STATE_DIR, "token")
+
+
+def app_tokens_path():
+    return os.path.join(STATE_DIR, "app-tokens")
+
+
+def load_token():
+    """The key from the token file, made (readable by this user only) when there is none yet."""
+    os.makedirs(STATE_DIR, mode=0o700, exist_ok=True)
+    path = token_path()
+    try:
+        with open(path, encoding="utf-8") as handle:
+            token = handle.read().strip()
+        if TOKEN_SHAPE.match(token):
+            try:
+                os.chmod(path, 0o600)
+            except OSError:
+                pass
+            return token
+    except OSError:
+        pass
+    token = secrets.token_urlsafe(32)
+    handle, temporary = tempfile.mkstemp(prefix=".token-", dir=STATE_DIR)   # mkstemp: mode 0600
+    with os.fdopen(handle, "w") as out:
+        out.write(token + "\n")
+    os.replace(temporary, path)
+    return token
+
+
+def app_tokens():
+    """Keys the PocketCode app registered. Read again whenever the file changes."""
+    path = app_tokens_path()
+    try:
+        stamp = os.stat(path)
+        stamp = (stamp.st_mtime_ns, stamp.st_size, stamp.st_ino)
+    except OSError:
+        return ()
+    with _app_tokens_lock:
+        if _app_tokens["stamp"] != stamp:
+            try:
+                with open(path, encoding="utf-8") as handle:
+                    found = tuple(line.strip() for line in handle if TOKEN_SHAPE.match(line.strip()))
+            except OSError:
+                found = ()
+            _app_tokens.update(stamp=stamp, tokens=found[-5:])
+        return _app_tokens["tokens"]
+
+
+def token_ok(value):
+    if not value or not TOKEN or not TOKEN_SHAPE.match(value):
+        return False
+    good = hmac.compare_digest(value, TOKEN)
+    for other in app_tokens():
+        good = hmac.compare_digest(value, other) or good
+    return good
+
+
+def app_proofs(challenge):
+    """Lets the app check that the server on 8081 is the real one before it sends its key or shows
+    the page its clipboard: only a server that knows the app's key can compute this."""
+    return [hmac.new(t.encode(), challenge.encode(), hashlib.sha256).hexdigest() for t in app_tokens()]
+
+
+def make_ticket(path, now=None):
+    expires = int((now or time.time()) + TICKET_SECONDS)
+    signature = hmac.new(TOKEN.encode(), ("%s\0%d" % (path, expires)).encode("utf-8", "surrogateescape"), hashlib.sha256).hexdigest()[:32]
+    return "%d.%s" % (expires, signature)
+
+
+def ticket_ok(path, ticket):
+    """A download link from /api/ticket: bound to one address, and only for a few minutes."""
+    expires, _, signature = (ticket or "").partition(".")
+    if not TOKEN or not expires.isdigit() or int(expires) < time.time():
+        return False
+    good = hmac.new(TOKEN.encode(), ("%s\0%s" % (path, expires)).encode("utf-8", "surrogateescape"), hashlib.sha256).hexdigest()[:32]
+    return hmac.compare_digest(signature, good)
 
 
 # ----------------------------------------------------------------------------- processes
@@ -1374,6 +1474,20 @@ class Handler(BaseHTTPRequestHandler):
         host = (self.headers.get("Host") or "").split(":")[0].strip("[]").lower()
         return host in ("127.0.0.1", "localhost", "::1")
 
+    def request_token(self):
+        """The key: the X-PocketCode-Token header (tools, the app's checks) or the cookie (the page)."""
+        given = self.headers.get("X-PocketCode-Token")
+        if given:
+            return given.strip()
+        for part in (self.headers.get("Cookie") or "").split(";"):
+            name, _, value = part.strip().partition("=")
+            if name == COOKIE:
+                return value.strip().strip('"')
+        return ""
+
+    def signed_in(self):
+        return token_ok(self.request_token())
+
     def same_origin(self):
         origin = self.headers.get("Origin")
         if not origin or origin == "null":
@@ -1407,7 +1521,7 @@ class Handler(BaseHTTPRequestHandler):
         host = (self.headers.get("Host") or "127.0.0.1").split(":")[0]
         return "http://%s:%d/%s" % (host, PREVIEW_PORT, "/".join(quote(part) for part in relative.split("/")))
 
-    def send_file(self, full, download=False, inject=False):
+    def send_file(self, full, download=False, inject=False, status=200):
         if not os.path.isfile(full):
             self.send_bytes(404, b"Not found", "text/plain; charset=utf-8")
             return
@@ -1424,7 +1538,7 @@ class Handler(BaseHTTPRequestHandler):
             body = handle.read()
         if inject and kind.startswith("text/html"):
             body += RELOAD_SNIPPET
-        self.send_bytes(200, body, kind)
+        self.send_bytes(status, body, kind)
 
     def send_problem(self, path, message, status):
         """Downloads are opened as a page, so their errors must be a page with a way back."""
@@ -1484,9 +1598,31 @@ class Handler(BaseHTTPRequestHandler):
             url = urlparse(self.path)
             path, query = unquote(url.path), {k: v[0] for k, v in parse_qs(url.query).items()}
             if path == "/healthz":
-                self.send_json({"status": "alive", "app": "pocketcode-lite", "pid": os.getpid()})
+                health = {"status": "alive", "app": "pocketcode-lite", "pid": os.getpid(), "auth": True}
+                challenge = query.get("challenge", "")
+                if re.match(r"^[A-Za-z0-9_-]{16,128}$", challenge):
+                    health["proofs"] = app_proofs(challenge)
+                self.send_json(health)
+            elif path == "/auth/status":
+                # The sign-in page asks this: a cookie that a link from another site left out
+                # (SameSite=Strict) is sent with this same-site request.
+                self.send_json({"ok": self.signed_in()})
             elif path == "/":
-                self.send_file(os.path.join(WEB, "index.html"))
+                given = query.get("token")
+                if given is not None:
+                    if token_ok(given.strip()):
+                        # Keep the key in a cookie and take it out of the address bar. The browser
+                        # keeps the #lab=... part of the address across this redirect.
+                        self.send_bytes(302, b"", "text/plain; charset=utf-8", {
+                            "Location": "/",
+                            "Set-Cookie": "%s=%s; Path=/; HttpOnly; SameSite=Strict; Max-Age=315360000" % (COOKIE, given.strip()),
+                        })
+                    else:
+                        self.send_file(os.path.join(WEB, "signin.html"), status=401)
+                elif self.signed_in():
+                    self.send_file(os.path.join(WEB, "index.html"))
+                else:
+                    self.send_file(os.path.join(WEB, "signin.html"), status=401)
             elif path.startswith("/static/"):
                 full = os.path.realpath(os.path.join(WEB, path[len("/static/"):]))
                 if not full.startswith(WEB + os.sep):
@@ -1501,14 +1637,17 @@ class Handler(BaseHTTPRequestHandler):
             elif path.startswith("/download/"):
                 if self.cross_site():
                     raise ApiError("Forbidden.", 403)
+                self.check_download(path, query)
                 self.send_file(safe_path(path[len("/download/"):]), download=True)
             elif path == "/zip" or path.startswith("/zip/"):
                 if self.cross_site():
                     raise ApiError("Forbidden.", 403)
+                self.check_download(path, query)
                 self.send_zip(path[len("/zip/"):])
             elif path.startswith("/api/"):
                 if not self.same_origin() or self.headers.get("X-PocketCode") != "1":
                     raise ApiError("Forbidden.", 403)
+                self.require_key()
                 self.send_json(self.api_get(path, query))
             else:
                 self.send_bytes(404, b"Not found", "text/plain; charset=utf-8")
@@ -1525,6 +1664,7 @@ class Handler(BaseHTTPRequestHandler):
             # site would need a CORS permission this server never gives.
             if not self.allowed_host() or not self.same_origin() or self.headers.get("X-PocketCode") != "1":
                 raise ApiError("Forbidden.", 403)
+            self.require_key()
             self.send_json(self.api_post(unquote(urlparse(self.path).path), self.body_json()))
         except ApiError as error:
             self.send_json({"error": str(error)}, error.status)
@@ -1536,6 +1676,16 @@ class Handler(BaseHTTPRequestHandler):
             pass
         except Exception as error:
             self.send_json({"error": "Internal error: %s" % error}, 500)
+
+    def require_key(self):
+        if not self.signed_in():
+            raise ApiError("PocketCode needs its key. In Termux run: pocketcode url, and open the address it prints.", 401)
+
+    def check_download(self, path, query):
+        """A download needs the key, or a ticket from /api/ticket: the PocketCode app hands
+        downloads to the phone's browser, which does not have the app's cookie."""
+        if not self.signed_in() and not ticket_ok(path, query.get("ticket", "")):
+            raise ApiError("This download link has expired or is missing its key. Tap Download again in the editor.", 401)
 
     def api_get(self, path, query):
         if path == "/api/info":
@@ -1569,6 +1719,12 @@ class Handler(BaseHTTPRequestHandler):
         raise ApiError("Not found.", 404)
 
     def api_post(self, path, data):
+        if path == "/api/ticket":
+            # A download link that works without the cookie for a few minutes (see check_download).
+            address = str(data.get("path", ""))
+            if not (address.startswith("/download/") or address == "/zip" or address.startswith("/zip/")):
+                raise ApiError("Not a download.")
+            return {"url": quote(address, safe="/") + "?ticket=" + make_ticket(address)}
         if path == "/api/file":
             return write_file(str(data.get("path", "")), str(data.get("text", "")), bool(data.get("crlf")), str(data.get("stamp") or ""))
         if path == "/api/new":
@@ -1716,7 +1872,7 @@ def first_run(samples):
 
 
 def main():
-    global ROOT, PORT, PREVIEW_PORT
+    global ROOT, PORT, PREVIEW_PORT, STATE_DIR, TOKEN
     parser = argparse.ArgumentParser(description="PocketCode Lite")
     parser.add_argument("--port", type=int, default=int(os.environ.get("POCKETCODE_LITE_PORT", "8081")))
     parser.add_argument("--root", default=os.environ.get("POCKETCODE_PROJECTS", os.path.join(os.path.expanduser("~"), "projects")))
@@ -1725,7 +1881,10 @@ def main():
     parser.add_argument("--daemon", action="store_true", help="keep running after the starting terminal or app goes away")
     parser.add_argument("--pidfile", default="")
     parser.add_argument("--log", default="")
+    parser.add_argument("--state-dir", default=STATE_DIR, help="where the key (token) is kept")
     arguments = parser.parse_args()
+    STATE_DIR = os.path.abspath(os.path.expanduser(arguments.state_dir))
+    TOKEN = load_token()
     PORT = arguments.port
     PREVIEW_PORT = arguments.preview_port or PORT + 1
     root = os.path.abspath(os.path.expanduser(arguments.root))

@@ -21,13 +21,18 @@ def free_port():
 def info(server_py):
     """Start server_py on a temp projects folder and return its /api/info."""
     root = tempfile.mkdtemp()
+    state = tempfile.mkdtemp()
     port = free_port()
-    proc = subprocess.Popen(["python3", server_py, "--port", str(port), "--root", root],
+    proc = subprocess.Popen(["python3", server_py, "--port", str(port), "--preview-port", str(free_port()),
+                             "--root", root, "--state-dir", state],
                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     try:
-        request = urllib.request.Request("http://127.0.0.1:%d/api/info" % port, headers={"X-PocketCode": "1"})
         for _ in range(100):
             try:
+                with open(os.path.join(state, "token")) as handle:
+                    token = handle.read().strip()
+                request = urllib.request.Request("http://127.0.0.1:%d/api/info" % port,
+                                                 headers={"X-PocketCode": "1", "X-PocketCode-Token": token})
                 with urllib.request.urlopen(request, timeout=2) as answer:
                     return json.load(answer)
             except OSError:
@@ -37,6 +42,7 @@ def info(server_py):
         proc.kill()
         proc.wait()
         shutil.rmtree(root, ignore_errors=True)
+        shutil.rmtree(state, ignore_errors=True)
 
 
 class Version(unittest.TestCase):

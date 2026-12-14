@@ -18,13 +18,27 @@ import urllib.request
 
 PORT = int(sys.argv[1]) if len(sys.argv) > 1 else 8081
 BASE = "http://127.0.0.1:%d" % PORT
+# The editor's key: pocketcode passes the file; by hand it is the usual place.
+TOKEN_FILE = sys.argv[2] if len(sys.argv) > 2 else os.path.join(
+    os.environ.get("POCKETCODE_STATE") or os.path.join(os.path.expanduser("~"), ".local", "state", "pocketcode"), "token")
+
+
+def read_token():
+    try:
+        with open(TOKEN_FILE, encoding="utf-8") as handle:
+            return handle.read().strip()
+    except OSError:
+        return ""
+
+
+TOKEN = read_token()
 FOLDER = ".pocketcode-selftest"
 OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 results = []
 
 
 def call(path, data=None, timeout=30):
-    headers = {"X-PocketCode": "1", "Origin": BASE}
+    headers = {"X-PocketCode": "1", "Origin": BASE, "X-PocketCode-Token": TOKEN}
     body = None
     if data is not None:
         body = json.dumps(data).encode("utf-8")
@@ -196,6 +210,11 @@ def main():
         print("[FAIL] The editor is not answering at %s (%s). Run: pocketcode start" % (BASE, error))
         return 1
     check("Editor answers at %s" % BASE, health.get("app") == "pocketcode-lite")
+    try:
+        call("/api/info")
+    except Exception as error:
+        print("[FAIL] The editor did not accept its key from %s (%s). Run: pocketcode restart" % (TOKEN_FILE, error))
+        return 1
     call("/api/delete", {"path": FOLDER}) if folder_exists() else None
     call("/api/new", {"path": FOLDER, "dir": True})
     started = time.time()
