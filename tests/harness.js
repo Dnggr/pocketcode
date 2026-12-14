@@ -68,6 +68,13 @@ const NOEOL_LAB = {
   tests: [{ name: "no line break at the end", stdin: "11000\n500", args: [], stdout: "0\n" }]
 };
 
+const LOOP_LAB = {
+  id: "t-loop", title: "Endless", course: "python", file: "loop.py",
+  starter: "while True:\n    pass\n",
+  brief: [{ type: "p", text: "Never ends." }], hints: [],
+  tests: [{ name: "first", stdin: "", args: [], stdout: "x\n" }, { name: "second", stdin: "", args: [], stdout: "y\n" }]
+};
+
 async function waitFor(url, ms) {
   const end = Date.now() + ms;
   while (Date.now() < end) {
@@ -81,7 +88,7 @@ async function waitFor(url, ms) {
 }
 
 async function start(options) {
-  const labs = (options && options.labs) || [PY_LAB, ARGS_LAB, NOEOL_LAB];
+  const labs = (options && options.labs) || [PY_LAB, ARGS_LAB, NOEOL_LAB, LOOP_LAB];
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "pc-test-"));
   const state = fs.mkdtempSync(path.join(os.tmpdir(), "pc-state-"));
   const learnPort = await freePort();

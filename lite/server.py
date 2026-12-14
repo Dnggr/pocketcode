@@ -685,6 +685,7 @@ LAB_FOLDER = "labs"
 LAB_SECONDS = 10      # longest one test may run
 LAB_MAX_BYTES = 256 * 1024
 LAB_MAX_OUTPUT = 1024 * 1024   # output read per test
+LAB_MAX_STDERR = 64 * 1024     # error output kept per test (the rest is read and dropped)
 
 
 def lab_folder(lab_id):
@@ -823,52 +824,77 @@ def lab_command(full):
     return [program]
 
 
-def run_lab_test(command, cwd, test):
+def _feed(pipe, data):
+    """Write a test's input from its own thread: a program that never reads it must not block
+    the check (the pipe holds only 64 KB). Killing the program ends the write."""
+    try:
+        pipe.write(data)
+    except (OSError, ValueError):
+        pass   # the program ended or closed its input without reading it all
+    finally:
+        try:
+            pipe.close()
+        except (OSError, ValueError):
+            pass
+
+
+def run_lab_test(command, cwd, test, stop=None):
+    """Run one test. "ended" says why it stopped early: "timeout", "stopped" or ""."""
     env = dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONUNBUFFERED="1", NO_COLOR="1", TERM="dumb")
     env.pop("NODE_OPTIONS", None)
+    proc = subprocess.Popen(command + test["args"], cwd=cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                            stderr=subprocess.PIPE, env=env, start_new_session=True)
+    threading.Thread(target=_feed, args=(proc.stdin, test["stdin"].encode("utf-8")), daemon=True).start()
     # Read at most LAB_MAX_OUTPUT bytes: a loop that prints forever must not fill a small phone's memory.
-    with tempfile.TemporaryFile() as err:
-        proc = subprocess.Popen(command + test["args"], cwd=cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                stderr=err, env=env, start_new_session=True)
-        try:
-            proc.stdin.write(test["stdin"].encode("utf-8"))
-            proc.stdin.close()
-        except OSError:
-            pass   # the program ended or closed its input without reading it all
-        out, problem = bytearray(), ""
-        deadline = time.time() + LAB_SECONDS
-        while True:
-            left = deadline - time.time()
-            if left <= 0:
-                problem = "Still running after %d seconds. Is there a loop that never ends, or an input() too many?" % LAB_SECONDS
-                break
-            if not select.select([proc.stdout], [], [], min(left, 0.5))[0]:
-                continue
-            chunk = os.read(proc.stdout.fileno(), 65536)
+    out, err, problem, ended = bytearray(), bytearray(), "", ""
+    streams = {proc.stdout.fileno(): out, proc.stderr.fileno(): err}
+    deadline = time.time() + LAB_SECONDS
+    while streams:
+        if stop is not None and stop.is_set():
+            problem, ended = "Stopped.", "stopped"
+            break
+        left = deadline - time.time()
+        if left <= 0:
+            problem, ended = "Still running after %d seconds. Is there a loop that never ends, or an input() too many?" % LAB_SECONDS, "timeout"
+            break
+        for fd in select.select(list(streams), [], [], min(left, 0.25))[0]:
+            chunk = os.read(fd, 65536)
             if not chunk:
-                break
-            out += chunk
-            if len(out) > LAB_MAX_OUTPUT:
-                problem = "The program printed far more than expected. Is there a loop that never ends?"
-                break
-        if problem:
-            try:
-                os.killpg(proc.pid, signal.SIGKILL)
-            except OSError:
-                pass
-        proc.stdout.close()
+                del streams[fd]
+                continue
+            target = streams[fd]
+            if target is err:
+                err += chunk[:max(0, LAB_MAX_STDERR - len(err))]
+            else:
+                out += chunk
+        if len(out) > LAB_MAX_OUTPUT:
+            problem = "The program printed far more than expected. Is there a loop that never ends?"
+            break
+    if problem:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except OSError:
+            pass
+    proc.stdout.close()
+    proc.stderr.close()
+    try:
+        code = proc.wait(timeout=5)
+    except subprocess.TimeoutExpired:   # it closed its output and kept running
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except OSError:
+            pass
         code = proc.wait()
-        err.seek(0)
-        stderr = err.read(LAB_MAX_OUTPUT).decode("utf-8", "replace")
+    stderr = err.decode("utf-8", "replace")
     text = out.decode("utf-8", "replace")
     if problem:
-        return {"pass": False, "got": text[:2000], "note": problem}
+        return {"pass": False, "got": text[:2000], "note": problem, "ended": ended}
     passed = output_lines(text) == output_lines(test["stdout"])
     note = ""
     if code != 0:
         passed = False
         note = stderr.strip()[-1500:] or "The program ended with error code %d." % code
-    return {"pass": passed, "got": text[:20000], "note": note}
+    return {"pass": passed, "got": text[:20000], "note": note, "ended": ""}
 
 
 def sql_lab_test(text, test):
@@ -890,7 +916,9 @@ def sql_lab_test(text, test):
     return {"pass": rows == expected, "got": got, "note": ""}
 
 
-def check_lab(lab_id):
+def check_lab(lab_id, stop=None):
+    """Run every test of a lab on its file. After a test that ran too long (or a Stop), the
+    remaining tests are not run: each would most likely take just as long."""
     lab = read_lab(lab_id)
     full = os.path.join(lab_folder(lab_id), lab["file"])
     if not os.path.isfile(full):
@@ -899,8 +927,11 @@ def check_lab(lab_id):
         text = handle.read()
     command = None
     results = []
+    skip = ""
     for test in lab["tests"]:
-        if "contains" in test:
+        if skip:
+            result = {"pass": False, "got": "", "note": skip, "skipped": True}
+        elif "contains" in test:
             ok = re.search(test["contains"], text, re.I | re.S) is not None
             result = {"pass": ok, "got": "", "note": "" if ok else test["hint"]}
         elif "query" in test:
@@ -908,7 +939,12 @@ def check_lab(lab_id):
         else:
             if command is None:
                 command = lab_command(full)
-            result = run_lab_test(command, os.path.dirname(full), test)
+            result = run_lab_test(command, os.path.dirname(full), test, stop)
+            ended = result.pop("ended", "")
+            if ended == "timeout":
+                skip = "Not run: the test before it ran too long."
+            elif ended == "stopped":
+                skip = "Not run: the check was stopped."
         shown = {"name": test["name"]}
         if "stdout" in test:
             shown.update({"stdin": test["stdin"], "args": test["args"], "expected": test["stdout"]})
@@ -918,7 +954,52 @@ def check_lab(lab_id):
         results.append(shown)
     passed = sum(1 for r in results if r["pass"])
     return {"id": lab_id, "title": lab["title"], "passed": passed, "total": len(results), "results": results,
-            "url": "%s/labs/%s" % (LEARN_URL, lab_id)}
+            "url": "%s/labs/%s" % (LEARN_URL, lab_id), "stopped": bool(stop is not None and stop.is_set())}
+
+
+class LabJob:
+    """A Check running in the background, so the page can show it and stop it."""
+
+    def __init__(self, lab_id):
+        self.stop = threading.Event()
+        self.finished = threading.Event()
+        self.answer = None
+        threading.Thread(target=self._run, args=(lab_id,), daemon=True).start()
+
+    def _run(self, lab_id):
+        try:
+            self.answer = {"done": True, "result": check_lab(lab_id, self.stop)}
+        except ApiError as error:
+            self.answer = {"done": True, "error": str(error), "status": error.status}
+        except Exception as error:   # never leave the page waiting
+            self.answer = {"done": True, "error": "Internal error: %s" % error, "status": 500}
+        self.finished.set()
+
+    def wait(self, seconds):
+        self.finished.wait(seconds)
+        return self.answer or {"done": False}
+
+
+LAB_JOBS = {}
+LAB_JOBS_LOCK = threading.Lock()
+
+
+def start_lab_job(lab_id):
+    lab_folder(lab_id)   # a bad id is refused now, not in the background
+    with LAB_JOBS_LOCK:
+        key = secrets.token_hex(8)
+        LAB_JOBS[key] = LabJob(lab_id)
+        for old in [k for k, job in LAB_JOBS.items() if job.finished.is_set()][:-5]:
+            del LAB_JOBS[old]
+    return key
+
+
+def get_lab_job(key):
+    with LAB_JOBS_LOCK:
+        job = LAB_JOBS.get(str(key))
+    if job is None:
+        raise ApiError("That check no longer exists.", 404)
+    return job
 
 
 OWN_TRANSACTION = {"begin", "commit", "end", "rollback", "savepoint", "release", "pragma", "vacuum", "attach", "detach"}
@@ -1771,6 +1852,8 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/proc":
             proc = get_proc(query.get("id", ""))
             return proc.read(int(query.get("from", "0") or 0), min(float(query.get("wait", "15") or 15), 25))
+        if path == "/api/lab/job":
+            return get_lab_job(query.get("id", "")).wait(min(float(query.get("wait", "15") or 15), 25))
         if path == "/api/packages":
             return {"packages": list_packages()}
         if path == "/api/procs":
@@ -1838,7 +1921,12 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/lab/open":
             return open_lab(data.get("id"))
         if path == "/api/lab/check":
+            if data.get("background"):
+                return {"job": start_lab_job(data.get("id"))}
             return check_lab(data.get("id"))
+        if path == "/api/lab/stop":
+            get_lab_job(data.get("job", "")).stop.set()
+            return {}
         if path == "/api/lab/info":
             return {"lab": public_lab(read_lab(data.get("id")))}
         if path == "/api/pip":

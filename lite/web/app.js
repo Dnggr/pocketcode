@@ -2105,26 +2105,52 @@
     });
   }
   function labFilePath(id) { return "labs/" + id + "/" + labs[id].file; }
+  // Check runs in the background on the server, so the Check button can stop it.
+  var labJob = null;
+  function setCheckButton(stopping) {
+    var button = $("lab-check");
+    button.textContent = stopping ? "Stop" : "Check";
+    button.classList.toggle("primary", !stopping);
+    button.classList.toggle("danger", stopping);
+  }
+  function waitLabJob(job) {
+    return get("/api/lab/job?id=" + q(job) + "&wait=20").then(function (answer) {
+      if (!answer.done) { return waitLabJob(job); }
+      if (answer.error) { var problem = new Error(answer.error); problem.status = answer.status; throw problem; }
+      return answer.result;
+    });
+  }
   function checkLab() {
     var id = labShown;
     if (!id) { return; }
+    if (labJob) {
+      post("/api/lab/stop", { job: labJob }).catch(function () {});
+      setStatus("Stopping…");
+      return;
+    }
+    if (starting && $("lab-check").textContent === "Stop") { return; }   // still saving
     if (running || starting) { toast("Stop the running program first."); return; }
     starting = true;
-    $("lab-check").disabled = true;
+    setCheckButton(true);
     clearOutput();
     $("out-title").textContent = labs[id].title;
     setStatus("Checking…");
     showOutput(true);
     saveNow(active).then(function () {
-      return post("/api/lab/check", { id: id });
+      return post("/api/lab/check", { id: id, background: true });
+    }).then(function (answer) {
+      labJob = answer.job;
+      return waitLabJob(answer.job);
     }).then(function (answer) {
       var body = $("out-body");
       var all = answer.passed === answer.total;
-      setStatus(answer.passed + " of " + answer.total + " pass", all ? "ok" : "bad");
+      setStatus((answer.stopped ? "Stopped: " : "") + answer.passed + " of " + answer.total + " pass", all ? "ok" : "bad");
       answer.results.forEach(function (r) {
-        var box = el("div", "lab-test " + (r.pass ? "pass" : "fail"));
-        box.appendChild(el("b", "", (r.pass ? "✓ " : "✗ ") + r.name));
-        if (!r.pass) {
+        var box = el("div", "lab-test " + (r.pass ? "pass" : r.skipped ? "skip" : "fail"));
+        box.appendChild(el("b", "", (r.pass ? "✓ " : r.skipped ? "– " : "✗ ") + r.name));
+        if (r.skipped) {
+          box.appendChild(el("div", "note", r.note));
+        } else if (!r.pass) {
           if (r.stdin) { box.appendChild(el("div", "note", "Input")); box.appendChild(el("pre", "", r.stdin)); }
           if (r.expected !== undefined) { box.appendChild(labDiff(r.expected, r.got || "")); }
           if (r.stdin !== undefined) {
@@ -2147,7 +2173,7 @@
     }).catch(function (error) {
       setStatus("Not checked", "bad");
       appendText(error.message, "error");
-    }).then(function () { starting = false; $("lab-check").disabled = false; });
+    }).then(function () { starting = false; labJob = null; setCheckButton(false); });
   }
   function labFromAddress() {
     var m = /^#lab=([a-z0-9][a-z0-9-]{0,59})$/.exec(location.hash);

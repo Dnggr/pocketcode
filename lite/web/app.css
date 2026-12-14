@@ -288,6 +288,7 @@ html.light .tool, html.light .set-row { border-color: var(--line); }
 #out-body .lab-test { margin: 8px 0; padding: 8px 10px; border-radius: 8px; background: var(--raised); }
 #out-body .lab-test.pass { border-left: 4px solid #3fbf6f; }
 #out-body .lab-test.fail { border-left: 4px solid #e5534b; }
+#out-body .lab-test.skip { border-left: 4px solid var(--dim); opacity: 0.8; }
 #out-body .lab-test b { display: block; margin-bottom: 4px; }
 #out-body .lab-test pre { display: block; margin-top: 4px; }
 #out-body .lab-done { margin: 10px 0; display: flex; gap: 8px; flex-wrap: wrap; }

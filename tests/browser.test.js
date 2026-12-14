@@ -117,6 +117,19 @@ test("lab: hints open one at a time", async (h) => {
   assert.ok(await hint1.isVisible() && await hint2.isVisible(), "hints forgotten after reload");
 });
 
+test("lab: Check can be stopped", async (h) => {
+  await openLab(h, "t-loop");
+  await h.page.tap("#lab-check");
+  await h.page.waitForFunction(() => document.querySelector("#lab-check").textContent === "Stop");
+  await h.page.waitForTimeout(500);
+  const started = Date.now();
+  await h.page.tap("#lab-check");
+  await h.page.waitForFunction(() => document.querySelector("#out-status").textContent.includes("Stopped: 0 of 2 pass"), null, { timeout: 5000 });
+  assert.ok(Date.now() - started < 4000, "stop took " + (Date.now() - started) + " ms");
+  assert.strictEqual(await h.page.textContent("#lab-check"), "Check");
+  assert.ok((await h.page.locator(".lab-test.skip").textContent()).includes("Not run"));
+});
+
 // ---------------------------------------------------------------- files
 const fs = require("fs");
 const path = require("path");
