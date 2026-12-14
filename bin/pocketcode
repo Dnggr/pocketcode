@@ -136,6 +136,19 @@ lite_answers() {
   return 1
 }
 
+# A live editor that is slow to answer (a phone busy compiling, or just woken up) gets time
+# instead of being killed: only "pocketcode restart" and "stop" end a running editor.
+lite_wait_busy() {
+  local waited=0 limit=${POCKETCODE_START_WAIT:-30}
+  while [ "$waited" -lt "$limit" ]; do
+    lite_running || return 1
+    if lite_healthy; then return 0; fi
+    sleep 2
+    waited=$((waited + 2))
+  done
+  lite_healthy
+}
+
 # Print a process ID followed by all of its descendants.
 tree_pids() {
   local pid=$1 child
@@ -179,7 +192,20 @@ cmd_start() {
     echo "       fix: run the PocketCode installer again"
     return 1
   fi
-  if lite_running; then stop_tree "$LITE_PID_FILE"; fi
+  if lite_running; then
+    echo "[ -- ] PocketCode is running but slow to answer: waiting up to ${POCKETCODE_START_WAIT:-30} s..."
+    if lite_wait_busy; then
+      lite_adopt || true
+      echo "[ OK ] PocketCode is already running."
+      print_open
+      return 0
+    fi
+    if lite_running; then
+      echo "[FAIL] PocketCode is running (process $(cat "$LITE_PID_FILE" 2>/dev/null)) but does not answer."
+      echo "       fix: pocketcode restart   (stops it and starts it again)"
+      return 1
+    fi
+  fi
   if port_taken; then
     echo "[FAIL] Another program already uses port $LITE_PORT, so PocketCode cannot start."
     echo "       fix: close that program, or start PocketCode on another port:"
@@ -483,7 +509,7 @@ case "${1:-start}" in
   url) cmd_url "${2:-}" ;;
   open) cmd_open "${2:-}" ;;
   stop) cmd_stop ;;
-  restart) cmd_stop >/dev/null; cmd_start ;;
+  restart) cmd_stop >/dev/null; cmd_start ;;   # the only start that replaces a running editor
   status) cmd_status ;;
   update) cmd_update ;;
   doctor) cmd_doctor ;;
