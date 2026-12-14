@@ -8,6 +8,13 @@ const path = require("path");
 const cases = [];
 function test(name, fn) { cases.push({ name, fn }); }
 
+// Leave the editor before dropping the key: an editor page still open would get "not signed in"
+// on its next request and send itself to the sign-in page, cutting into the test's own navigation.
+async function signOut(h) {
+  await h.page.goto("about:blank");
+  await h.context.clearCookies();
+}
+
 // ---------------------------------------------------------------- helpers
 async function load(h, hash) {
   await h.page.goto(h.url + (hash || ""));
@@ -230,7 +237,7 @@ test("help: commands with Copy and Run here", async (h) => {
 
 // ---------------------------------------------------------------- the key
 test("sign-in: without the key the page says how to get in and keeps the lab", async (h) => {
-  await h.context.clearCookies();
+  await signOut(h);
   await h.page.goto("about:blank");
   await h.page.goto(h.url + "#lab=t-hello");
   await h.page.waitForSelector("#browser:not([hidden])");
@@ -244,7 +251,7 @@ test("sign-in: without the key the page says how to get in and keeps the lab", a
 });
 
 test("sign-in: the address with the key keeps #lab across the redirect", async (h) => {
-  await h.context.clearCookies();
+  await signOut(h);
   await h.page.goto(h.url + "?token=" + h.token + "#lab=t-hello");
   await h.page.waitForSelector("#lab-bar:not([hidden])", { timeout: 15000 });
   assert.ok(!h.page.url().includes("token"), h.page.url());
@@ -270,7 +277,7 @@ test("sign-in: a link from another site opens the lab when signed in", async (h)
 test("sign-in: the address with the key, opened from another app or site, opens the lab", async (h) => {
   // Tapping the address pocketcode prints in Termux opens Chrome from another app; a link from
   // another site is the stricter case: the new cookie is not sent on the redirect.
-  await h.context.clearCookies();
+  await signOut(h);
   const target = h.url + "?token=" + h.token + "#lab=t-hello";
   await h.page.goto("http://localhost:" + h.learnPort + "/link?to=" + encodeURIComponent(target));
   await h.page.click("#go");
@@ -279,7 +286,7 @@ test("sign-in: the address with the key, opened from another app or site, opens 
 });
 
 test("sign-in: a link from another site without the key shows the sign-in page", async (h) => {
-  await h.context.clearCookies();
+  await signOut(h);
   await h.page.goto("http://localhost:" + h.learnPort + "/link?to=" + encodeURIComponent(h.url + "#lab=t-hello"));
   await h.page.click("#go");
   await h.page.waitForSelector("#browser:not([hidden])");
@@ -287,7 +294,7 @@ test("sign-in: a link from another site without the key shows the sign-in page",
 });
 
 test("sign-in: an old app is told to update", async (h) => {
-  await h.context.clearCookies();
+  await signOut(h);
   await h.page.addInitScript(() => { window.PocketCodeClipboard = { readText: () => "", writeText: () => {} }; });
   await h.page.goto(h.url);
   await h.page.waitForSelector("#old-app:not([hidden])");
