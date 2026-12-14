@@ -68,5 +68,34 @@ class Version(unittest.TestCase):
         self.assertTrue(info(os.path.join(REPO, "lite", "server.py"))["version"].startswith(head))
 
 
+
+class Selftest(unittest.TestCase):
+    """pocketcode selftest (lite/selftest.py) against a fresh editor: the checks that do not
+    depend on what this machine has installed must pass."""
+
+    def test_selftest(self):
+        root, state = tempfile.mkdtemp(), tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, root, True)
+        self.addCleanup(shutil.rmtree, state, True)
+        port = free_port()
+        proc = subprocess.Popen(["python3", os.path.join(REPO, "lite", "server.py"), "--port", str(port),
+                                 "--preview-port", str(free_port()), "--root", root, "--state-dir", state],
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.addCleanup(proc.wait)
+        self.addCleanup(proc.kill)
+        for _ in range(100):
+            if os.path.exists(os.path.join(state, "token")):
+                break
+            time.sleep(0.1)
+        time.sleep(0.3)
+        done = subprocess.run(["python3", os.path.join(REPO, "lite", "selftest.py"), str(port), os.path.join(state, "token")],
+                              capture_output=True, text=True, timeout=300)
+        for line in ("[PASS] Editor answers", "[PASS] Python: runs", "[PASS] Python: input()", "[PASS] SQL: runs and returns rows",
+                     "[PASS] HTML: opens on the preview port", "[PASS] HTML: opens when the app hands it to the browser",
+                     "[PASS] JSON: Format", "[PASS] Backup: zip of a folder"):
+            self.assertIn(line, done.stdout, done.stdout)
+        self.assertFalse(os.path.exists(os.path.join(root, "pocketcode-selftest")), "scratch folder left behind")
+
+
 if __name__ == "__main__":
     unittest.main()

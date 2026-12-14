@@ -32,7 +32,7 @@ def read_token():
 
 
 TOKEN = read_token()
-FOLDER = ".pocketcode-selftest"
+FOLDER = "pocketcode-selftest"   # not hidden: the preview port refuses hidden folders
 OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 results = []
 
