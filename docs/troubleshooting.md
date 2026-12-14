@@ -43,7 +43,9 @@ That is the old full IDE, which PocketCode no longer uses. Close that tab and op
 Android is killing Termux.
 
 1. Android Settings → Apps → Termux → Battery → **Unrestricted** (or turn off battery optimisation).
-2. `pocketcode start` takes a wake lock. Check the Termux notification says "wake lock held".
+2. While a program runs, PocketCode holds Termux's wake lock (the Termux notification says "wake lock
+   held") and lets go when the last run ends, so the phone can sleep. To keep it all the time, run
+   `termux-wake-lock` in Termux yourself (`termux-wake-unlock` ends it).
 3. Some phones (Xiaomi, Oppo, Vivo, Huawei, Samsung) have an extra "auto-start" or "sleeping apps"
    list. Take Termux off it.
 4. On Android 12 and newer, if Termux shows `[Process completed (signal 9)]`, the system's phantom
@@ -53,6 +55,8 @@ Android is killing Termux.
 **The output says "waiting for PocketCode…"**
 The page lost contact with Termux, usually because Android paused it. Your program is still running.
 Open Termux once (or run `pocketcode start` there) and the output continues by itself.
+A run whose output no page asks for during 5 minutes (the tab was closed, or the browser was paused
+in the background) is stopped, and its output ends with "PocketCode stopped this run".
 
 **"Could not save" appears**
 The editor keeps your text and tries again every few seconds. If Termux was closed, open it and run

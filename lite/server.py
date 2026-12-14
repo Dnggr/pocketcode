@@ -16,6 +16,7 @@ are refused even with the key.
 
 import argparse
 import codecs
+import queue
 import hashlib
 import hmac
 import html
@@ -204,6 +205,45 @@ def ticket_ok(path, ticket):
 # ----------------------------------------------------------------------------- processes
 
 
+IDLE_SECONDS = 300   # a run whose output nobody asked for this long is stopped
+REAP_EVERY = 15
+
+
+class WakeLock:
+    """Termux's wake lock, held only while something runs, so a long run is not paused when the
+    screen goes off, and the phone can sleep when nothing runs. Does nothing where the
+    termux-wake-lock command does not exist. One thread runs the commands in order."""
+
+    def __init__(self):
+        self.count = 0
+        self.lock = threading.Lock()
+        self.jobs = None
+
+    def _worker(self):
+        while True:
+            command = self.jobs.get()
+            try:
+                subprocess.run([command], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30)
+            except (OSError, subprocess.SubprocessError):
+                pass
+
+    def change(self, step):
+        with self.lock:
+            self.count += step
+            if not ((step > 0 and self.count == 1) or (step < 0 and self.count == 0)):
+                return
+            command = which("termux-wake-lock" if step > 0 else "termux-wake-unlock")
+            if not command:
+                return
+            if self.jobs is None:
+                self.jobs = queue.Queue()
+                threading.Thread(target=self._worker, daemon=True).start()
+            self.jobs.put(command)
+
+
+WAKE = WakeLock()
+
+
 class Proc:
     """A running command whose output the page reads in pieces."""
 
@@ -215,6 +255,7 @@ class Proc:
         self.code = None
         self.cond = threading.Condition()
         self.started = time.time()
+        self.last_read = self.started
         self.master = None
         self.io_lock = threading.Lock()
         self.drained = threading.Event()
@@ -255,6 +296,7 @@ class Proc:
         finally:
             if slave is not None:
                 os.close(slave)
+        WAKE.change(+1)
         threading.Thread(target=self._pump, daemon=True).start()
         threading.Thread(target=self._wait, daemon=True).start()
 
@@ -311,10 +353,12 @@ class Proc:
             self.code = code
             self.done = True
             self.cond.notify_all()
+        WAKE.change(-1)
 
     def read(self, start, wait):
         """Output from character position `start` on. Waits up to `wait` seconds for news."""
         deadline = time.time() + wait
+        self.last_read = time.time()
         with self.cond:
             while not self.done and self.dropped + len(self.out) <= start:
                 left = deadline - time.time()
@@ -322,6 +366,7 @@ class Proc:
                     break
                 self.cond.wait(left)
             begin = max(start - self.dropped, 0)
+            self.last_read = time.time()
             return {
                 "text": self.out[begin:],
                 "next": self.dropped + len(self.out),
@@ -378,6 +423,19 @@ class Proc:
 PROCS = {}
 PROCS_LOCK = threading.Lock()
 NEXT_ID = [1]
+_reaper = []
+
+
+def reap_forever():
+    """Stop runs nobody watches: the page asks for output all the time while it shows a run, so
+    a run nobody asked about for IDLE_SECONDS was left behind (a closed tab, a phone in a pocket)."""
+    while True:
+        time.sleep(REAP_EVERY)
+        with PROCS_LOCK:
+            idle = [p for p in PROCS.values() if not p.done and time.time() - p.last_read > IDLE_SECONDS]
+        for proc in idle:
+            proc._append("\n[PocketCode stopped this run: nobody looked at its output for %d minutes]\n" % max(1, round(IDLE_SECONDS / 60)))
+            proc.kill()
 
 
 def start_proc(argv, cwd, title, env=None, terminal=False):
@@ -386,6 +444,9 @@ def start_proc(argv, cwd, title, env=None, terminal=False):
     except OSError as error:
         raise ApiError("Could not start %s: %s" % (argv[0], error))
     with PROCS_LOCK:
+        if not _reaper:
+            _reaper.append(threading.Thread(target=reap_forever, daemon=True))
+            _reaper[0].start()
         proc_id = str(NEXT_ID[0])
         NEXT_ID[0] += 1
         PROCS[proc_id] = proc

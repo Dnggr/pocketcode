@@ -187,9 +187,7 @@ cmd_start() {
     return 1
   fi
   mkdir -p "$RUN_DIR"
-  if [ "$IS_TERMUX" -eq 1 ] && command -v termux-wake-lock >/dev/null 2>&1; then
-    termux-wake-lock || true
-  fi
+  # No wake lock here: the server takes Termux's wake lock only while a program runs.
   # --daemon: the server detaches itself, so it keeps running after this command (or the
   # launcher app's request that ran it) has finished. It writes its own PID file.
   rm -f "$LITE_PID_FILE"
@@ -235,6 +233,7 @@ cmd_stop() {
     echo "[ OK ] PocketCode is not running."
     return 0
   fi
+  # Let go of a wake lock the server held for a run, or that an older pocketcode took at start.
   if [ "$IS_TERMUX" -eq 1 ] && command -v termux-wake-unlock >/dev/null 2>&1; then
     termux-wake-unlock || true
   fi
