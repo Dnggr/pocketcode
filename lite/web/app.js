@@ -5,12 +5,20 @@
   var $ = function (id) { return document.getElementById(id); };
   var STORE = "pocketcode-lite";
 
+  // The editor's key, kept in this page's own storage: only http://127.0.0.1:8081 can read it
+  // (browsers keep storage apart by port, unlike cookies). Opening the address that
+  // "pocketcode url" prints puts it here. No key: the sign-in page says how to get one.
+  var KEY_STORE = "pocketcode-key";
+  var key = "";
+  try { key = localStorage.getItem(KEY_STORE) || ""; } catch (error) { /* storage blocked */ }
+  if (!key) { location.replace("/signin" + location.hash); return; }
+
   // ------------------------------------------------------------------ server calls
 
   var keepBytes = 0;
   function api(method, path, body, keep) {
     var kept = 0;
-    var options = { method: method, headers: { "X-PocketCode": "1" } };
+    var options = { method: method, headers: { "X-PocketCode": "1", "X-PocketCode-Token": key } };
     if (body !== undefined) {
       options.headers["Content-Type"] = "application/json";
       options.body = JSON.stringify(body);
@@ -36,17 +44,14 @@
       throw error;
     });
   }
-  // The key in this browser's cookie is no longer valid (the key file was made again): the
-  // sign-in page explains how to get the new address. Once per page load, never in a loop.
+  // The key this page has is no longer valid (the key file was made again): forget it, and the
+  // sign-in page explains how to get the new address. It never sends the page back by itself.
   var signingIn = false;
   function signInAgain() {
     if (signingIn) { return; }
     signingIn = true;
-    try {
-      if (sessionStorage.getItem("pocketcode-signin") === "1") { return; }
-      sessionStorage.setItem("pocketcode-signin", "1");
-    } catch (error) { /* storage blocked: just reload */ }
-    location.replace("/" + location.hash);
+    try { localStorage.removeItem(KEY_STORE); } catch (error) { /* ignore */ }
+    location.replace("/signin" + location.hash);
   }
   // Downloads go through a short-lived link: inside the app they open in the phone's browser,
   // which does not have the editor's key.
@@ -1807,7 +1812,7 @@
     body.appendChild(helpSection("Start, stop, restart", false, [
       info.termux ? "The PocketCode app starts the editor for you. If the page does not load, type these in Termux." : "Type these in a terminal.",
       helpCommand("pocketcode start"), helpCommand("pocketcode stop"), helpCommand("pocketcode restart"), helpCommand("pocketcode status"),
-      "Another browser, or a home-screen icon, asks for the editor's key: this prints the address with the key. Open it there once.",
+      "Another browser asks for the editor's key: this prints the address with the key. Open it there once; that browser keeps the key for this page only (clearing the site's data forgets it).",
       helpCommand("pocketcode url")
     ]));
     body.appendChild(helpSection("Something is wrong", false, [
@@ -2215,8 +2220,6 @@
 
   // ------------------------------------------------------------------ start
 
-  // Signed in: the sign-in page's "?signed-in=1" has done its job.
-  try { sessionStorage.removeItem("pocketcode-signin"); } catch (error) { /* ignore */ }
   if (location.search) { history.replaceState(null, "", location.pathname + location.hash); }
   get("/api/info").then(function (answer) {
     info = answer;

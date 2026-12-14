@@ -67,7 +67,7 @@ class Server:
         """What the editor page sends: the custom header, and the token when the server has one."""
         headers = {"X-PocketCode": "1"}
         if self.token:
-            headers["Cookie"] = "pocketcode_token=" + self.token
+            headers["X-PocketCode-Token"] = self.token
         headers.update(extra)
         return {k: v for k, v in headers.items() if v is not None}
 
@@ -187,7 +187,8 @@ class Key(SecurityTest):
             again.close()
 
     def test_api_needs_key(self):
-        for headers in (self.no_key(), self.no_key(Cookie="pocketcode_token=" + "x" * 43),
+        # A cookie, even with the right key, is not accepted any more: see OLD_COOKIE in server.py.
+        for headers in (self.no_key(), self.no_key(Cookie="pocketcode_token=" + self.s.token),
                         self.no_key(**{"X-PocketCode-Token": self.s.token[:-1] + ("A" if self.s.token[-1] != "A" else "B")})):
             self.assertEqual(self.s.request("GET", "/api/info", headers=headers)[0], 401)
             self.assertEqual(self.s.request("GET", "/api/tree", headers=headers)[0], 401)
@@ -195,9 +196,8 @@ class Key(SecurityTest):
             self.assertEqual(status, 401)
         time.sleep(0.3)
         self.assertFalse(os.path.exists(os.path.join(self.s.root, "nokey")))
-        # The same requests with the key, by header or by cookie.
+        # The same request with the key in the header.
         self.assertEqual(self.s.request("GET", "/api/info", headers=self.no_key(**{"X-PocketCode-Token": self.s.token}))[0], 200)
-        self.assertEqual(self.s.request("GET", "/api/info", headers=self.no_key(Cookie="a=b; pocketcode_token=" + self.s.token))[0], 200)
 
     def test_key_does_not_replace_other_checks(self):
         self.assertEqual(self.s.api("GET", "/api/info", Origin="http://127.0.0.1:%d" % self.s.preview_port)[0], 403)
@@ -216,7 +216,7 @@ class Key(SecurityTest):
         self.write("inside/data.txt", "DATA\n")
         status, answer = self.s.api("POST", "/api/ticket", {"path": "/download/inside/data.txt"})
         self.assertEqual(status, 200, answer)
-        status, raw, _ = self.s.request("GET", answer["url"], headers={})   # the phone's browser: no cookie
+        status, raw, _ = self.s.request("GET", answer["url"], headers={})   # the phone's browser: no key
         self.assertEqual((status, raw), (200, b"DATA\n"))
         ticket = answer["url"].split("?ticket=")[1]
         self.write("inside/other.txt", "OTHER\n")
@@ -230,23 +230,35 @@ class Key(SecurityTest):
         self.assertEqual((status, raw[:2]), (200, b"PK"))
 
     def test_page_and_sign_in(self):
-        status, raw, _ = self.s.request("GET", "/", headers={})
-        self.assertEqual(status, 401)
-        self.assertIn(b"pocketcode url", raw)
-        self.assertNotIn(b"app.js", raw)
-        status, raw, _ = self.s.request("GET", "/", headers={"Cookie": "pocketcode_token=" + self.s.token})
+        # The editor page holds nothing secret; without a key in its storage it goes to /signin.
+        status, raw, headers = self.s.request("GET", "/", headers={})
         self.assertEqual(status, 200)
         self.assertIn(b"app.js", raw)
+        self.assertEqual(headers["Referrer-Policy"], "no-referrer")
+        status, raw, _ = self.s.request("GET", "/signin", headers={})
+        self.assertEqual(status, 200)
+        self.assertIn(b"pocketcode url", raw)
+        # The address with the key: a page that puts the key in the page's own storage and
+        # replaces the address. No cookie, no Referer.
         status, raw, headers = self.s.request("GET", "/?token=" + self.s.token, headers={})
-        self.assertEqual(status, 302)
-        self.assertEqual(headers["Location"], "/")
-        cookie = headers["Set-Cookie"]
-        self.assertIn("pocketcode_token=" + self.s.token, cookie)
-        for part in ("HttpOnly", "SameSite=Strict", "Path=/"):
-            self.assertIn(part, cookie)
-        status, _, headers = self.s.request("GET", "/?token=" + "Z" * 43, headers={})
-        self.assertEqual(status, 401)
+        self.assertEqual(status, 200)
+        self.assertIn(("localStorage.setItem('pocketcode-key',\"%s\")" % self.s.token).encode(), raw)
+        self.assertIn(b"location.replace('/'+location.hash)", raw)
         self.assertNotIn("Set-Cookie", headers)
+        self.assertEqual(headers["Referrer-Policy"], "no-referrer")
+        self.assertEqual(headers["Cache-Control"], "no-store")
+        status, raw, headers = self.s.request("GET", "/?token=" + "Z" * 43, headers={})
+        self.assertEqual((status, headers["Location"]), (302, "/signin?bad-key=1"))
+        self.assertNotIn(b"Z" * 43, raw)
+
+    def test_old_cookie_is_expired(self):
+        """A key cookie from an older version is never accepted, and any answer expires it."""
+        for path in ("/", "/healthz", "/signin", "/static/app.js"):
+            status, _, headers = self.s.request("GET", path, headers={"Cookie": "a=b; pocketcode_token=" + self.s.token})
+            cookie = headers.get("Set-Cookie", "")
+            self.assertTrue(cookie.startswith("pocketcode_token=;"), (path, cookie))
+            self.assertIn("Max-Age=0", cookie)
+        self.assertNotIn("Set-Cookie", self.s.request("GET", "/", headers={})[2])
 
     def test_health_needs_no_key(self):
         status, raw, _ = self.s.request("GET", "/healthz", headers={})
@@ -256,6 +268,8 @@ class Key(SecurityTest):
         self.assertEqual(health["pid"], self.s.proc.pid)
         self.assertNotIn(self.s.token, raw.decode())
         self.assertEqual(json.loads(self.s.request("GET", "/auth/status", headers={})[1]), {"ok": False})
+        cookie_only = {"Cookie": "pocketcode_token=" + self.s.token}
+        self.assertEqual(json.loads(self.s.request("GET", "/auth/status", headers=cookie_only)[1]), {"ok": False})
         self.assertEqual(json.loads(self.s.request("GET", "/auth/status")[1]), {"ok": True})
 
     def test_app_key(self):
@@ -271,7 +285,7 @@ class Key(SecurityTest):
         with open(os.path.join(self.s.state, "app-tokens"), "w") as handle:
             handle.write("old-junk\n" + app + "\n")
         self.assertEqual(self.s.request("GET", "/api/info", headers=self.no_key(**{"X-PocketCode-Token": app}))[0], 200)
-        self.assertEqual(self.s.request("GET", "/?token=" + app, headers={})[0], 302)
+        self.assertEqual(self.s.request("GET", "/?token=" + app, headers={})[0], 200)
         raw = self.s.request("GET", "/healthz?challenge=" + challenge, headers={})[1]
         proof = hmac.new(app.encode(), challenge.encode(), hashlib.sha256).hexdigest()
         self.assertEqual(json.loads(raw)["proofs"], [proof])

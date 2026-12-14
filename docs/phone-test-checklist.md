@@ -59,13 +59,14 @@ Do each with the lab page open in the phone's browser and tap **Open in PocketCo
 
 1. In Chrome on the phone, open `http://127.0.0.1:8081`: the page says it has no key yet and
    shows `pocketcode url`. Run it in Termux, copy the address, open it in Chrome: the editor opens,
-   and the address bar shows no `token=`.
+   the address bar shows no `token=`, and Back does not return to the address with the key.
+   ⋮ → History: note whether the address with the key is listed (expected: it may be).
 2. Close Chrome, run `pocketcode restart`, open `http://127.0.0.1:8081` again: still signed in.
 3. Chrome **⋮ → Add to Home screen → Install**. Open the icon: the editor (no sign-in page).
    After `pocketcode restart` the icon still opens the editor.
 4. The desktop lab link in Chrome on the phone: type `http://127.0.0.1:8081/#lab=py-greeting`,
-   or tap a link to it from another site. When Chrome is signed in, the lab opens (the sign-in
-   page shows for a moment at most). In an incognito tab the page shows
+   or tap a link to it from another site. When Chrome is signed in, the lab opens straight away.
+   In an incognito tab the page shows
    `pocketcode url py-greeting`. Pasting that command's address into the box opens the lab.
 5. In the app: ⋯ on a file → **Download to phone**, and ⚙ → **Back up all files**. The browser
    downloads the file / the zip (the link works without the app's key for 5 minutes).

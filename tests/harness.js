@@ -130,7 +130,7 @@ async function start(options) {
     await page.goto(url + "?token=" + token);
   }
   return {
-    page, url, root, state, token, errors, context, browser, learnPort,
+    page, url, root, state, token, errors, context, browser, learnPort, previewPort,
     serverLog: () => serverErr,
     async close() {
       await browser.close();

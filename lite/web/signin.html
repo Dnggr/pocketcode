@@ -40,7 +40,8 @@
     <p id="bad-key" class="bad" hidden>That key is not valid (it may be from before the key file was deleted). Get the address again with the command below.</p>
     <p>For your safety the editor only opens with its key. In Termux (or your terminal) run:</p>
     <code class="cmd" id="command">pocketcode url</code>
-    <p>and open the address it prints in this browser. You only do this once: the browser remembers the key.</p>
+    <p>and open the address it prints in this browser. You only do this once: this page keeps the key in its own storage, which no other program or web page can read.</p>
+    <p id="no-storage" class="bad" hidden>This browser does not let the page keep anything (private mode, or site data blocked), so it cannot keep the key. Use a normal tab, or allow site data for 127.0.0.1.</p>
     <p id="lab-note" hidden>The lab <b id="lab-name"></b> opens after you sign in.</p>
     <p class="note">Or paste the printed address (or just the key) here:</p>
     <form id="paste">
@@ -68,7 +69,8 @@
     if (newApp) { $("new-app").hidden = false; return; }
     if (oldApp) { $("old-app").hidden = false; return; }
     $("browser").hidden = false;
-    $("bad-key").hidden = !params.has("token");
+    $("bad-key").hidden = !params.has("bad-key");
+    $("no-storage").hidden = storageWorks();
     if (lab) {
       $("command").textContent = "pocketcode url " + lab[1];
       $("lab-name").textContent = lab[1];
@@ -84,12 +86,25 @@
     location.replace("/?token=" + found[1] + hash);
   });
 
-  // A link from another site (PocketLearn's "Open in PocketCode") arrives without the cookie,
-  // because it is SameSite=Strict. This request is same-site, so the cookie goes with it; when it
-  // is good, open the page again from here, once.
-  if (params.has("signed-in") || params.has("token")) { show(); return; }
-  fetch("/auth/status", { credentials: "same-origin" }).then(function (r) { return r.json(); }).then(function (answer) {
-    if (answer && answer.ok) { location.replace("/?signed-in=1" + hash); } else { show(); }
+  function storageWorks() {
+    try {
+      localStorage.setItem("pocketcode-test", "1");
+      localStorage.removeItem("pocketcode-test");
+      return true;
+    } catch (error) {
+      return false;
+    }
+  }
+
+  // Here with a key after all (an old bookmark of this page): open the editor if it is still good;
+  // a key that is not good any more is forgotten.
+  var key = "";
+  try { key = localStorage.getItem("pocketcode-key") || ""; } catch (error) { /* blocked */ }
+  if (!key || params.has("bad-key")) { show(); return; }
+  fetch("/auth/status", { headers: { "X-PocketCode-Token": key } }).then(function (r) { return r.json(); }).then(function (answer) {
+    if (answer && answer.ok) { location.replace("/" + hash); return; }
+    try { localStorage.removeItem("pocketcode-key"); } catch (error) { /* ignore */ }
+    show();
   }).catch(show);
 })();
 </script>

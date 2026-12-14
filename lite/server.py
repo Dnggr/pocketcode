@@ -115,7 +115,17 @@ def rel(full):
 # The PocketCode app cannot read Termux's files: it makes its own key and registers it by running
 # "pocketcode lite --app-token KEY" through Termux, which adds it to APP_TOKENS_FILE.
 TOKEN = ""
-COOKIE = "pocketcode_token"
+# Earlier versions kept the key in this cookie. Browsers send cookies for 127.0.0.1 to every port,
+# so a cookie could leak the key to another program's server: it is no longer accepted, and any
+# answer to a request that still carries it expires it (for all ports at once).
+OLD_COOKIE = "pocketcode_token"
+# The editor page keeps the key in its own storage (localStorage of http://127.0.0.1:8081, which
+# no other port can read) and sends it as the X-PocketCode-Token header.
+STORE_KEY_PAGE = (
+    "<!doctype html><meta charset=utf-8><meta name=referrer content=no-referrer><title>PocketCode</title>"
+    "<script>try{localStorage.setItem('pocketcode-key',%s)}catch(e){}"
+    "location.replace('/'+location.hash)</script>"
+)
 TOKEN_SHAPE = re.compile(r"^[A-Za-z0-9_-]{32,128}$")
 TICKET_SECONDS = 300   # a download link handed to the phone's browser works this long
 _app_tokens = {"stamp": None, "tokens": ()}
@@ -1646,6 +1656,8 @@ class Handler(BaseHTTPRequestHandler):
         ("X-Frame-Options", "DENY"),
         ("Content-Security-Policy", "frame-ancestors 'none'"),
         ("Cross-Origin-Resource-Policy", "same-origin"),
+        # An address with ?token= must never travel on as a Referer.
+        ("Referrer-Policy", "no-referrer"),
     )
 
     def cross_site(self):
@@ -1670,15 +1682,12 @@ class Handler(BaseHTTPRequestHandler):
         return host in ("127.0.0.1", "localhost", "::1")
 
     def request_token(self):
-        """The key: the X-PocketCode-Token header (tools, the app's checks) or the cookie (the page)."""
-        given = self.headers.get("X-PocketCode-Token")
-        if given:
-            return given.strip()
-        for part in (self.headers.get("Cookie") or "").split(";"):
-            name, _, value = part.strip().partition("=")
-            if name == COOKIE:
-                return value.strip().strip('"')
-        return ""
+        """The key, from the X-PocketCode-Token header only (the page, tools, the app's checks).
+        Never from a cookie: see OLD_COOKIE."""
+        return (self.headers.get("X-PocketCode-Token") or "").strip()
+
+    def has_old_cookie(self):
+        return any(part.strip().startswith(OLD_COOKIE + "=") for part in (self.headers.get("Cookie") or "").split(";"))
 
     def signed_in(self):
         return token_ok(self.request_token())
@@ -1705,6 +1714,8 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header(key, value)
         if self.close_connection:
             self.send_header("Connection", "close")
+        if self.has_old_cookie():
+            self.send_header("Set-Cookie", "%s=; Path=/; Max-Age=0; HttpOnly; SameSite=Strict" % OLD_COOKIE)
         for key, value in (extra or {}).items():
             self.send_header(key, value)
         self.end_headers()
@@ -1806,25 +1817,25 @@ class Handler(BaseHTTPRequestHandler):
                     health["proofs"] = app_proofs(challenge)
                 self.send_json(health)
             elif path == "/auth/status":
-                # The sign-in page asks this: a cookie that a link from another site left out
-                # (SameSite=Strict) is sent with this same-site request.
+                # The sign-in page asks whether the key it has (in the header) is still good.
                 self.send_json({"ok": self.signed_in()})
             elif path == "/":
                 given = query.get("token")
                 if given is not None:
                     if token_ok(given.strip()):
-                        # Keep the key in a cookie and take it out of the address bar. The browser
-                        # keeps the #lab=... part of the address across this redirect.
-                        self.send_bytes(302, b"", "text/plain; charset=utf-8", {
-                            "Location": "/",
-                            "Set-Cookie": "%s=%s; Path=/; HttpOnly; SameSite=Strict; Max-Age=315360000" % (COOKIE, given.strip()),
-                        })
+                        # Hand the key to the page's own storage, then replace this address (and
+                        # its history entry) with "/" and the same #lab=... part.
+                        page = STORE_KEY_PAGE % json.dumps(given.strip())
+                        self.send_bytes(200, page.encode("utf-8"), "text/html; charset=utf-8")
                     else:
-                        self.send_file(os.path.join(WEB, "signin.html"), status=401)
-                elif self.signed_in():
-                    self.send_file(os.path.join(WEB, "index.html"))
+                        # The browser keeps the #lab=... part across this redirect.
+                        self.send_bytes(302, b"", "text/plain; charset=utf-8", {"Location": "/signin?bad-key=1"})
                 else:
-                    self.send_file(os.path.join(WEB, "signin.html"), status=401)
+                    # The page holds nothing secret; everything it asks for needs the key. Without
+                    # a key the page itself goes to /signin.
+                    self.send_file(os.path.join(WEB, "index.html"))
+            elif path == "/signin":
+                self.send_file(os.path.join(WEB, "signin.html"))
             elif path.startswith("/static/"):
                 full = os.path.realpath(os.path.join(WEB, path[len("/static/"):]))
                 if not full.startswith(WEB + os.sep):
@@ -1885,7 +1896,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def check_download(self, path, query):
         """A download needs the key, or a ticket from /api/ticket: the PocketCode app hands
-        downloads to the phone's browser, which does not have the app's cookie."""
+        downloads to the phone's browser, and a plain link cannot carry the key's header."""
         if not self.signed_in() and not ticket_ok(path, query.get("ticket", "")):
             raise ApiError("This download link has expired or is missing its key. Tap Download again in the editor.", 401)
 
@@ -1924,7 +1935,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def api_post(self, path, data):
         if path == "/api/ticket":
-            # A download link that works without the cookie for a few minutes (see check_download).
+            # A download link that works without the key for a few minutes (see check_download).
             address = str(data.get("path", ""))
             if not (address.startswith("/download/") or address == "/zip" or address.startswith("/zip/")):
                 raise ApiError("Not a download.")

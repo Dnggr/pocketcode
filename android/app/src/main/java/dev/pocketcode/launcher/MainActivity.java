@@ -553,8 +553,9 @@ public class MainActivity extends Activity {
     // -------------------------------------------------------------- WebView
 
     /**
-     * Show the editor. A server that proved it knows the key gets it in the address (it sets the
-     * cookie and redirects to "/", keeping #lab=...) and the page gets the bridges. An older
+     * Show the editor. A server that proved it knows the key gets it in the address: its answer
+     * stores the key in the page's own storage (DOM storage, see configureWebView) and replaces
+     * the address with "/", keeping #lab=.... The page then gets the bridges. An older
      * server needs no key; its page gets no bridges, because nothing proves it is PocketCode.
      */
     private void loadIde(int state) {

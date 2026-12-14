@@ -8,9 +8,12 @@ const path = require("path");
 const cases = [];
 function test(name, fn) { cases.push({ name, fn }); }
 
-// Leave the editor before dropping the key: an editor page still open would get "not signed in"
-// on its next request and send itself to the sign-in page, cutting into the test's own navigation.
+// Forget the key the harness signed in with (it lives in the editor page's localStorage). The
+// sign-in page with ?bad-key=1 never moves on by itself, so the storage can be cleared there.
+// Ends on about:blank, so an editor page cannot cut into the test's own navigation.
 async function signOut(h) {
+  await h.page.goto(h.url + "signin?bad-key=1");
+  await h.page.evaluate(() => localStorage.clear());
   await h.page.goto("about:blank");
   await h.context.clearCookies();
 }
@@ -238,9 +241,9 @@ test("help: commands with Copy and Run here", async (h) => {
 // ---------------------------------------------------------------- the key
 test("sign-in: without the key the page says how to get in and keeps the lab", async (h) => {
   await signOut(h);
-  await h.page.goto("about:blank");
   await h.page.goto(h.url + "#lab=t-hello");
   await h.page.waitForSelector("#browser:not([hidden])");
+  assert.ok(h.page.url().endsWith("/signin#lab=t-hello"), h.page.url());
   assert.strictEqual(await h.page.textContent("#command"), "pocketcode url t-hello");
   assert.ok(await h.page.isVisible("#lab-note"));
   // Pasting the printed address signs in and opens the lab.
@@ -250,33 +253,34 @@ test("sign-in: without the key the page says how to get in and keeps the lab", a
   assert.ok(!h.page.url().includes("token"), h.page.url());
 });
 
-test("sign-in: the address with the key keeps #lab across the redirect", async (h) => {
+test("sign-in: the address with the key keeps #lab and leaves no trace of the key", async (h) => {
   await signOut(h);
   await h.page.goto(h.url + "?token=" + h.token + "#lab=t-hello");
   await h.page.waitForSelector("#lab-bar:not([hidden])", { timeout: 15000 });
-  assert.ok(!h.page.url().includes("token"), h.page.url());
-  const cookies = await h.context.cookies(h.url);
-  const key = cookies.find((c) => c.name === "pocketcode_token");
-  assert.ok(key && key.httpOnly && key.sameSite === "Strict", JSON.stringify(cookies));
+  assert.strictEqual(h.page.url(), h.url, "the editor cleans up the address once the lab is open");
+  assert.strictEqual(await h.page.evaluate(() => localStorage.getItem("pocketcode-key")), h.token);
+  assert.deepStrictEqual(await h.context.cookies(), [], "a cookie was set");
+  // The address with the key was replaced, not added: Back goes to the page before it.
+  await h.page.goBack();
+  assert.strictEqual(h.page.url(), "about:blank");
 });
 
 test("sign-in: a link from another site opens the lab when signed in", async (h) => {
-  // localhost and 127.0.0.1 are different sites, so the SameSite=Strict cookie is left out of
-  // this navigation, as with PocketLearn's link; the sign-in page must recover by itself.
+  // localhost and 127.0.0.1 are different sites, as with PocketLearn's link. The key is in the
+  // page's own storage, so the editor opens straight away.
   const target = h.url + "#lab=t-hello";
   const pages = [];
   h.page.on("response", (r) => { if (r.request().resourceType() === "document") { pages.push(r.status() + " " + r.url()); } });
   await h.page.goto("http://localhost:" + h.learnPort + "/link?to=" + encodeURIComponent(target));
   await h.page.click("#go");
   await h.page.waitForSelector("#lab-bar:not([hidden])", { timeout: 15000 });
-  // First the sign-in page (no cookie on the cross-site link), then the editor.
-  assert.deepStrictEqual(pages.slice(1), ["401 " + h.url, "200 " + h.url + "?signed-in=1"], pages.join(", "));
+  assert.deepStrictEqual(pages.slice(1), ["200 " + h.url], pages.join(", "));
   assert.strictEqual(h.page.url(), h.url, "address not cleaned up");
 });
 
 test("sign-in: the address with the key, opened from another app or site, opens the lab", async (h) => {
   // Tapping the address pocketcode prints in Termux opens Chrome from another app; a link from
-  // another site is the stricter case: the new cookie is not sent on the redirect.
+  // another site is the closest a test gets to that.
   await signOut(h);
   const target = h.url + "?token=" + h.token + "#lab=t-hello";
   await h.page.goto("http://localhost:" + h.learnPort + "/link?to=" + encodeURIComponent(target));
@@ -299,6 +303,32 @@ test("sign-in: an old app is told to update", async (h) => {
   await h.page.goto(h.url);
   await h.page.waitForSelector("#old-app:not([hidden])");
   assert.ok((await h.page.textContent("#old-app")).includes("Update the PocketCode app"));
+});
+
+test("key: pages on the preview port and on other ports never get it", async (h) => {
+  // An old version's cookie: the editor's first answer expires it (for every port at once).
+  await h.context.addCookies([{ name: "pocketcode_token", value: h.token, domain: "127.0.0.1", path: "/", httpOnly: true, sameSite: "Strict" }]);
+  await load(h);
+  assert.deepStrictEqual(await h.context.cookies(), [], "old cookie still there");
+  const sent = [];
+  h.page.on("request", async (r) => { sent.push(r.url() + " " + JSON.stringify(await r.allHeaders())); });
+  // The user's own page on the preview port tries everything it can.
+  fs.writeFileSync(path.join(h.root, "peek.html"), "<!doctype html><script>\n" +
+    "var found = { storage: localStorage.getItem('pocketcode-key'), cookie: document.cookie };\n" +
+    "fetch('http://127.0.0.1:" + h.url.split(":")[2].replace("/", "") + "/api/info', { headers: { 'X-PocketCode': '1' } })\n" +
+    "  .then(function (r) { found.api = r.status; }, function (e) { found.api = 'refused'; })\n" +
+    "  .then(function () { document.title = JSON.stringify(found); });\n</script>");
+  await h.page.goto("http://127.0.0.1:" + h.previewPort + "/peek.html");
+  await h.page.waitForFunction(() => document.title.startsWith("{"));
+  const found = JSON.parse(await h.page.title());
+  assert.strictEqual(found.storage, null);
+  assert.strictEqual(found.cookie, "");
+  assert.notStrictEqual(found.api, 200, JSON.stringify(found));
+  // A server on another port on this device, opened in the same browser.
+  await h.page.goto("http://127.0.0.1:" + h.learnPort + "/link?to=x");
+  await h.page.waitForTimeout(300);
+  assert.ok(sent.length >= 2, sent.join("\n"));
+  for (const line of sent) { assert.ok(!line.includes(h.token), "the key was sent: " + line); }
 });
 
 test("download: back up all files works through a ticket link", async (h) => {
