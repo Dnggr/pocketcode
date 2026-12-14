@@ -8,3 +8,6 @@ practice_db.json
 __pycache__/
 *.pyc
 lite/VERSION
+*.jks
+*.keystore
+keystore.b64

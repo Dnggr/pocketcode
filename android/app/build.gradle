@@ -15,6 +15,30 @@ android {
         versionName '0.1.0'
     }
 
+    // Release signing from the environment. The workflow decodes the keystore from the
+    // ANDROID_KEYSTORE_B64 secret into a temporary file and points ANDROID_KEYSTORE_FILE at it.
+    // Without it (a fork, or no secrets yet) only the debug build is made.
+    signingConfigs {
+        release {
+            def keystore = System.getenv('ANDROID_KEYSTORE_FILE')
+            if (keystore) {
+                storeFile file(keystore)
+                storePassword System.getenv('ANDROID_KEYSTORE_PASSWORD')
+                keyAlias System.getenv('ANDROID_KEY_ALIAS')
+                keyPassword System.getenv('ANDROID_KEY_PASSWORD')
+            }
+        }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+            if (System.getenv('ANDROID_KEYSTORE_FILE')) {
+                signingConfig signingConfigs.release
+            }
+        }
+    }
+
     compileOptions {
         sourceCompatibility JavaVersion.VERSION_17
         targetCompatibility JavaVersion.VERSION_17

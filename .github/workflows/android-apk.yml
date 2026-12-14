@@ -1,13 +1,13 @@
 name: Android launcher APK
 
 # Builds android/ into an installable APK and publishes it as the "apk-latest" pre-release,
-# so it can be downloaded straight to a phone.
+# so it can be downloaded straight to a phone. Signed with the release key when the keystore
+# secrets are set (see README, "Signing the app"); a debug build otherwise. Only main publishes.
 
 on:
   push:
     branches:
       - main
-      - "claude/**"
     paths:
       - "android/**"
       - ".github/workflows/android-apk.yml"
@@ -35,26 +35,53 @@ jobs:
         with:
           gradle-version: "8.9"
 
-      - name: Build debug APK
+      # Secrets cannot be tested in a step's "if:", so the shell decides.
+      - name: Build APK (release-signed when the keystore secrets are set, else debug)
         working-directory: android
-        run: gradle --no-daemon assembleDebug
+        env:
+          ANDROID_KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          if [ -n "$ANDROID_KEYSTORE_B64" ]; then
+            keystore="$RUNNER_TEMP/release.jks"
+            printf '%s' "$ANDROID_KEYSTORE_B64" | base64 -d >"$keystore"
+            ANDROID_KEYSTORE_FILE="$keystore" gradle --no-daemon assembleRelease
+            rm -f "$keystore"
+            cp app/build/outputs/apk/release/app-release.apk ../pocketcode-launcher.apk
+            echo "APK_SIGNING=release" >>"$GITHUB_ENV"
+          else
+            echo "::warning::No ANDROID_KEYSTORE_B64 secret: building a debug-signed APK."
+            gradle --no-daemon assembleDebug
+            cp app/build/outputs/apk/debug/app-debug.apk ../pocketcode-launcher.apk
+            echo "APK_SIGNING=debug" >>"$GITHUB_ENV"
+          fi
 
       - name: Collect APK
         run: |
-          cp android/app/build/outputs/apk/debug/app-debug.apk pocketcode-launcher.apk
           ls -l pocketcode-launcher.apk
           sha256sum pocketcode-launcher.apk
+          apksigner=$(ls "$ANDROID_HOME"/build-tools/*/apksigner 2>/dev/null | sort -V | tail -n 1 || true)
+          if [ -n "$apksigner" ]; then "$apksigner" verify --print-certs pocketcode-launcher.apk; fi
 
       - uses: actions/upload-artifact@v4
         with:
           name: pocketcode-launcher
           path: pocketcode-launcher.apk
 
+      # Only main publishes; a manual run on another branch still builds and uploads the artifact.
       - name: Publish as the apk-latest pre-release
+        if: github.ref == 'refs/heads/main'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          notes="Built from $GITHUB_SHA (run $GITHUB_RUN_NUMBER). Debug-signed test build. Needs Termux with PocketCode installed. If Android refuses to install it over an older PocketCode build, uninstall the old one first; your code lives in Termux and is not affected."
+          if [ "$APK_SIGNING" = "release" ]; then
+            signed="Signed with the PocketCode release key."
+          else
+            signed="Debug-signed test build."
+          fi
+          notes="Built from $GITHUB_SHA (run $GITHUB_RUN_NUMBER). $signed Needs Termux with PocketCode installed. If Android refuses to install it over an older PocketCode build (for example the first build with the release key), uninstall the old one first; your code lives in Termux and is not affected."
           # Replace the file on the existing release, so the download link never disappears.
           if gh release view apk-latest --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh release upload apk-latest pocketcode-launcher.apk --clobber --repo "$GITHUB_REPOSITORY"
