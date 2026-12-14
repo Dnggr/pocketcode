@@ -5,12 +5,14 @@ import android.content.ActivityNotFoundException;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.Message;
+import android.util.Base64;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
@@ -29,13 +31,21 @@ import android.widget.LinearLayout;
 import android.widget.ProgressBar;
 import android.widget.TextView;
 
+import org.json.JSONArray;
+import org.json.JSONObject;
+
 import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.SecureRandom;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+
+import javax.crypto.Mac;
+import javax.crypto.spec.SecretKeySpec;
 
 /**
  * PocketCode launcher.
@@ -44,6 +54,12 @@ import java.util.concurrent.Executors;
  *   1. asks Termux to run "pocketcode lite" (the same as "pocketcode start") when the editor is not running yet,
  *   2. shows it full screen in a WebView,
  *   3. sends every other address (web page previews, documentation links) to the phone's browser.
+ *
+ * The editor needs a key. This app cannot read Termux's files, so it makes its own key once, keeps
+ * it in its private storage, and registers it with "pocketcode lite --app-token KEY" through Termux.
+ * Before the app sends the key or gives a page its bridges (clipboard, share), the server on 8081
+ * must prove it knows the key (an HMAC of a fresh challenge in /healthz): another app that grabbed
+ * port 8081 gets neither.
  */
 public class MainActivity extends Activity {
 
@@ -61,6 +77,17 @@ public class MainActivity extends Activity {
     private static final String POCKETCODE_BIN = "/data/data/com.termux/files/usr/bin/pocketcode";
     private static final String TERMUX_HOME = "/data/data/com.termux/files/home";
 
+    private static final String PREFS = "pocketcode";
+    private static final String PREF_TOKEN = "app-token";
+    /** Added to the WebView's user agent, so the editor's sign-in page can tell this app from older ones. */
+    private static final String APP_AGENT = " PocketCodeApp/2";
+
+    /** What answers on 8081, as far as this app can tell. */
+    private static final int NOT_RUNNING = 0;   // nothing, or something that is not PocketCode
+    private static final int OLD_SERVER = 1;    // PocketCode from before the key (needs none)
+    private static final int SIGNED_IN = 2;     // PocketCode that proved it knows this app's key
+    private static final int NEEDS_KEY = 3;     // PocketCode with a key, but not this app's yet
+
     private static final int REQUEST_PERMISSION = 1;
     private static final int REQUEST_FILE = 2;
     private static final long POLL_MS = 1500;
@@ -68,6 +95,7 @@ public class MainActivity extends Activity {
 
     private final Handler main = new Handler(Looper.getMainLooper());
     private final ExecutorService io = Executors.newSingleThreadExecutor();
+    private final SecureRandom random = new SecureRandom();
 
     private FrameLayout root;
     private WebView web;
@@ -82,6 +110,10 @@ public class MainActivity extends Activity {
     private int attempt;
     private ValueCallback<Uri[]> fileCallback;
     private ClipboardBridge clipboardBridge;
+    private AppBridge appBridge;
+    /** Whether the current WebView has the bridges: only for a server that proved it knows the key. */
+    private boolean bridgesAdded;
+    private String appToken;
     /** A lab id from a pocketcode://lab/<id> link, waiting until the editor is showing. */
     private String pendingLab;
     private String clipboardScript = "";
@@ -90,6 +122,7 @@ public class MainActivity extends Activity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         clipboardScript = readAsset("clipboard.js");
+        appToken = loadAppToken();
         pendingLab = labFrom(getIntent());
         buildLayout();
         start();
@@ -151,7 +184,7 @@ public class MainActivity extends Activity {
                 // One missed answer on a busy phone is not a dead server: ask three times.
                 boolean healthy = false;
                 for (int i = 0; i < 3 && !healthy; i++) {
-                    healthy = isHealthy();
+                    healthy = usable(serverState());
                     if (!healthy && i < 2) {
                         try {
                             Thread.sleep(700);
@@ -203,8 +236,8 @@ public class MainActivity extends Activity {
                             + "return window.pocketcodeBack()?1:0}catch(e){return 0}})()",
                     value -> {
                         if ("2".equals(value)) {
-                            // Not the editor page (an error page, for example): back to the editor.
-                            web.loadUrl(IDE_URL);
+                            // Not the editor page (an error or sign-in page): check and load the editor again.
+                            start();
                         } else if (!"1".equals(value)) {
                             moveTaskToBack(true);
                         }
@@ -257,6 +290,7 @@ public class MainActivity extends Activity {
     /** Create the WebView and put it behind the status screen. */
     private void addWebView() {
         web = new WebView(this);
+        bridgesAdded = false;   // a new WebView starts without them; loadIde adds them when allowed
         web.setBackgroundColor(getColor(R.color.background));
         web.setVisibility(View.INVISIBLE);
         configureWebView();
@@ -308,14 +342,16 @@ public class MainActivity extends Activity {
         final int mine = ++attempt;
         showWorking();
         io.execute(() -> {
-            final boolean healthy = isHealthy();
+            final int state = serverState();
             main.post(() -> {
                 if (mine != attempt) {
                     return;
                 }
-                if (healthy) {
-                    loadIde();
+                if (usable(state)) {
+                    loadIde(state);
                 } else {
+                    // Not running, or running without this app's key: the same Termux command
+                    // registers the key and starts the editor if needed.
                     startThroughTermux(mine);
                 }
             });
@@ -362,13 +398,16 @@ public class MainActivity extends Activity {
         }
     }
 
-    /** Ask Termux to run "pocketcode lite" in the background. */
+    /**
+     * Ask Termux to run "pocketcode lite --app-token KEY" in the background. An older pocketcode
+     * ignores the key and just starts; an older server does not need one.
+     */
     private boolean sendStartCommand() {
         Intent intent = new Intent();
         intent.setClassName(TERMUX, TERMUX_SERVICE);
         intent.setAction("com.termux.RUN_COMMAND");
         intent.putExtra("com.termux.RUN_COMMAND_PATH", POCKETCODE_BIN);
-        intent.putExtra("com.termux.RUN_COMMAND_ARGUMENTS", new String[] {"lite"});
+        intent.putExtra("com.termux.RUN_COMMAND_ARGUMENTS", new String[] {"lite", "--app-token", appToken});
         intent.putExtra("com.termux.RUN_COMMAND_WORKDIR", TERMUX_HOME);
         intent.putExtra("com.termux.RUN_COMMAND_BACKGROUND", true);
         try {
@@ -382,15 +421,15 @@ public class MainActivity extends Activity {
 
     private void waitUntilHealthy(int mine, long deadline) {
         io.execute(() -> {
-            final boolean healthy = isHealthy();
+            final int state = serverState();
             main.post(() -> {
                 if (mine != attempt) {
                     return;
                 }
-                if (healthy) {
-                    loadIde();
+                if (usable(state)) {
+                    loadIde(state);
                 } else if (System.currentTimeMillis() > deadline) {
-                    showProblem(R.string.not_started, true);
+                    showProblem(state == NEEDS_KEY ? R.string.key_refused : R.string.not_started, true);
                 } else {
                     main.postDelayed(() -> {
                         if (mine == attempt) {
@@ -402,22 +441,106 @@ public class MainActivity extends Activity {
         });
     }
 
-    /** True when the IDE answers on this device. Runs on the background thread. */
-    private boolean isHealthy() {
+    private static boolean usable(int state) {
+        return state == SIGNED_IN || state == OLD_SERVER;
+    }
+
+    /**
+     * What answers on 8081. Runs on the background thread. Only an answer that names
+     * pocketcode-lite counts as the editor (another program on the port is "not running"), and
+     * the key is never sent here: the server proves it knows it instead.
+     */
+    private int serverState() {
+        String challenge = randomKey(24);
+        String body = httpGet(HEALTH_URL + "?challenge=" + challenge);
+        if (body == null) {
+            return NOT_RUNNING;
+        }
+        try {
+            JSONObject health = new JSONObject(body);
+            if (!"pocketcode-lite".equals(health.optString("app", ""))) {
+                return NOT_RUNNING;
+            }
+            if (!health.optBoolean("auth", false)) {
+                return OLD_SERVER;
+            }
+            byte[] expected = hmacHex(appToken, challenge).getBytes(StandardCharsets.US_ASCII);
+            JSONArray proofs = health.optJSONArray("proofs");
+            if (proofs != null) {
+                for (int i = 0; i < proofs.length(); i++) {
+                    byte[] proof = proofs.optString(i, "").getBytes(StandardCharsets.US_ASCII);
+                    if (MessageDigest.isEqual(expected, proof)) {
+                        return SIGNED_IN;
+                    }
+                }
+            }
+            return NEEDS_KEY;
+        } catch (Exception e) {
+            // Not JSON (not PocketCode), or no HMAC on this phone.
+            return NOT_RUNNING;
+        }
+    }
+
+    /** The body of a 200 answer from this device, or null. At most 64 KB. */
+    private static String httpGet(String address) {
         HttpURLConnection connection = null;
         try {
-            connection = (HttpURLConnection) new URL(HEALTH_URL).openConnection(java.net.Proxy.NO_PROXY);
+            connection = (HttpURLConnection) new URL(address).openConnection(java.net.Proxy.NO_PROXY);
             connection.setConnectTimeout(1500);
             connection.setReadTimeout(1500);
             connection.setUseCaches(false);
-            return connection.getResponseCode() == 200;
+            connection.setInstanceFollowRedirects(false);
+            if (connection.getResponseCode() != 200) {
+                return null;
+            }
+            try (InputStream in = connection.getInputStream()) {
+                ByteArrayOutputStream out = new ByteArrayOutputStream();
+                byte[] buffer = new byte[4096];
+                int read;
+                while ((read = in.read(buffer)) != -1) {
+                    out.write(buffer, 0, read);
+                    if (out.size() > 65536) {
+                        return null;
+                    }
+                }
+                return new String(out.toByteArray(), StandardCharsets.UTF_8);
+            }
         } catch (Exception e) {
-            return false;
+            return null;
         } finally {
             if (connection != null) {
                 connection.disconnect();
             }
         }
+    }
+
+    private static String hmacHex(String key, String message) throws Exception {
+        Mac mac = Mac.getInstance("HmacSHA256");
+        mac.init(new SecretKeySpec(key.getBytes(StandardCharsets.UTF_8), "HmacSHA256"));
+        byte[] digest = mac.doFinal(message.getBytes(StandardCharsets.UTF_8));
+        StringBuilder hex = new StringBuilder(digest.length * 2);
+        for (byte b : digest) {
+            hex.append(Character.forDigit((b >> 4) & 0xf, 16)).append(Character.forDigit(b & 0xf, 16));
+        }
+        return hex.toString();
+    }
+
+    /** URL-safe random text: letters, digits, - and _. */
+    private String randomKey(int bytes) {
+        byte[] data = new byte[bytes];
+        random.nextBytes(data);
+        return Base64.encodeToString(data, Base64.URL_SAFE | Base64.NO_WRAP | Base64.NO_PADDING);
+    }
+
+    /** This app's key for the editor: made once, kept in the app's private storage (no backup). */
+    private String loadAppToken() {
+        SharedPreferences prefs = getSharedPreferences(PREFS, MODE_PRIVATE);
+        String token = prefs.getString(PREF_TOKEN, null);
+        if (token == null || !token.matches("[A-Za-z0-9_-]{32,128}")) {
+            token = randomKey(32);
+            prefs.edit().putString(PREF_TOKEN, token).apply();
+        }
+        return token;
     }
 
     private void openTermux() {
@@ -429,13 +552,39 @@ public class MainActivity extends Activity {
 
     // -------------------------------------------------------------- WebView
 
-    private void loadIde() {
+    /**
+     * Show the editor. A server that proved it knows the key gets it in the address (it sets the
+     * cookie and redirects to "/", keeping #lab=...) and the page gets the bridges. An older
+     * server needs no key; its page gets no bridges, because nothing proves it is PocketCode.
+     */
+    private void loadIde(int state) {
+        boolean trusted = state == SIGNED_IN;
         showIde();
-        if (pendingLab != null) {
-            openPendingLab();
-        } else {
-            web.loadUrl(IDE_URL);
+        setBridges(trusted);
+        StringBuilder address = new StringBuilder(IDE_URL);
+        if (trusted) {
+            address.append("?token=").append(appToken);
         }
+        if (pendingLab != null) {
+            address.append("#lab=").append(pendingLab);
+            pendingLab = null;
+        }
+        web.loadUrl(address.toString());
+    }
+
+    /** Takes effect with the next page load, which loadIde starts right after. */
+    private void setBridges(boolean on) {
+        if (on == bridgesAdded) {
+            return;
+        }
+        if (on) {
+            web.addJavascriptInterface(clipboardBridge, "PocketCodeClipboard");
+            web.addJavascriptInterface(appBridge, "PocketCodeApp");
+        } else {
+            web.removeJavascriptInterface("PocketCodeClipboard");
+            web.removeJavascriptInterface("PocketCodeApp");
+        }
+        bridgesAdded = on;
     }
 
     private void configureWebView() {
@@ -449,15 +598,18 @@ public class MainActivity extends Activity {
         // window.open() goes through onCreateWindow below, which hands the address to the browser.
         settings.setSupportMultipleWindows(true);
         settings.setJavaScriptCanOpenWindowsAutomatically(true);
+        settings.setUserAgentString(settings.getUserAgentString() + APP_AGENT);
         web.setOverScrollMode(View.OVER_SCROLL_NEVER);
 
-        // Only the IDE on this device is ever loaded in this WebView (see isIde), so the bridge
-        // is not reachable by outside web pages.
+        // The bridges are added by loadIde, and only for a server that proved it knows this app's
+        // key. Only the IDE on this device is ever loaded in this WebView (see isIde), so outside
+        // web pages never see them.
         if (clipboardBridge == null) {
             clipboardBridge = new ClipboardBridge((ClipboardManager) getSystemService(CLIPBOARD_SERVICE));
         }
-        web.addJavascriptInterface(clipboardBridge, "PocketCodeClipboard");
-        web.addJavascriptInterface(new AppBridge(), "PocketCodeApp");
+        if (appBridge == null) {
+            appBridge = new AppBridge();
+        }
 
         web.setWebViewClient(new WebViewClient() {
             @Override
