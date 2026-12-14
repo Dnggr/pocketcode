@@ -1788,11 +1788,26 @@ class Handler(BaseHTTPRequestHandler):
         raise ApiError("Not found.", 404)
 
 
+# Never served on the preview port: it needs no key, so any app on the phone can read it.
+DATABASE_FILE = re.compile(r"\.(db|db3|sqlite|sqlite3)(-journal|-wal|-shm)?$", re.I)
+
+
+def private_name(name):
+    return name.startswith(".") or bool(DATABASE_FILE.search(name))
+
+
+def preview_refused(path, full):
+    """Hidden files and folders (.env, .git, .ssh...) and databases, as asked for and after links."""
+    asked = [part for part in path.split("/") if part]
+    real = rel(os.path.realpath(full)).split("/") if is_inside(full) and os.path.realpath(full) != ROOT else []
+    return any(private_name(part) for part in asked + real)
+
+
 class PreviewHandler(Handler):
     """The user's own web pages, on a separate port.
 
-    A different port is a different origin for the browser, so scripts in these pages can use
-    fetch(), modules and storage normally, but cannot call the editor's API on the main port.
+    A different port is a different origin for the browser (the same site, though), so scripts in
+    these pages can use fetch(), modules and storage normally, but the editor's API refuses them.
     """
 
     extra_headers = ()
@@ -1813,10 +1828,12 @@ class PreviewHandler(Handler):
                 self.send_json({"version": version})
                 return
             full = safe_path(path)
+            if preview_refused(path, full):
+                raise ApiError("Not found.", 404)
             if os.path.isdir(full):
                 index = os.path.join(full, "index.html")
                 if not os.path.isfile(index):
-                    names = sorted(n for n in os.listdir(full) if n not in SKIP_NAMES and not n.startswith("."))
+                    names = sorted(n for n in os.listdir(full) if n not in SKIP_NAMES and not private_name(n))
                     links = "".join('<li><a href="%s">%s</a></li>' % (quote(os.fsencode(n)) + ("/" if os.path.isdir(os.path.join(full, n)) else ""), html_escape(os.fsencode(n).decode("utf-8", "replace"))) for n in names)
                     page = "<!doctype html><meta name=viewport content='width=device-width'><title>Files</title><ul style='font:16px/2 sans-serif'>%s</ul>" % links
                     self.send_bytes(200, page.encode("utf-8"), "text/html; charset=utf-8")

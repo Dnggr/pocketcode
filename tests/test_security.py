@@ -362,6 +362,39 @@ class Escapes(SecurityTest):
         self.assertEqual(self.s.request("GET", "/inside/ok.txt", headers={}, port=self.s.preview_port)[0], 200)
 
 
+class Preview(SecurityTest):
+    """The preview port serves the user's web pages to any app on the phone, without the key:
+    never hidden files (.env, .git) or databases."""
+
+    def get(self, path):
+        return self.s.request("GET", path, headers={}, port=self.s.preview_port)
+
+    def test_hidden_and_databases_refused(self):
+        self.write("site/index.html", "<h1>ok</h1>")
+        self.write("site/.env", "SECRET=1")
+        self.write(".git/config", "SECRET=2")
+        self.write("site/.hidden/page.html", "SECRET=3")
+        self.write("site/shop.db", "SECRET=4")
+        self.write("site/Shop.SQLite", "SECRET=5")
+        self.write("site/x.sqlite3", "SECRET=6")
+        self.write("site/shop.db-wal", "SECRET=7")
+        os.symlink(os.path.join(self.s.root, ".git"), os.path.join(self.s.root, "site", "pub"))
+        os.symlink(os.path.join(self.s.root, "site", "shop.db"), os.path.join(self.s.root, "site", "shop.txt"))
+        self.assertEqual(self.get("/site/index.html")[0], 200)
+        for path in ("/site/.env", "/.git/config", "/site/.hidden/page.html", "/site/%2Eenv", "/site/shop.db", "/site/Shop.SQLite",
+                     "/site/x.sqlite3", "/site/shop.db-wal", "/site/pub/config", "/site/shop.txt", "/.git/", "/site/.hidden/"):
+            status, raw, _ = self.get(path)
+            self.assertIn(status, (403, 404), path)
+            self.assertNotIn(b"SECRET", raw, path)
+        status, raw, _ = self.get("/site/")
+        self.assertEqual(status, 200)   # site/ has index.html
+        os.remove(os.path.join(self.s.root, "site", "index.html"))
+        status, raw, _ = self.get("/site/")
+        self.assertEqual(status, 200)
+        for name in (b".env", b".hidden", b"shop.db", b"Shop.SQLite", b"shop.db-wal"):
+            self.assertNotIn(name, raw)
+
+
 class LabJson(unittest.TestCase):
     """What PocketLearn sends is checked before anything is written or run."""
 
