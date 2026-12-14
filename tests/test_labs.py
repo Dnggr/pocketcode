@@ -133,6 +133,10 @@ class LabCheck(unittest.TestCase):
             self.assertEqual(handle.read(), "print('start')\n")
         with open(os.path.join(folder, "main.py.bak")) as handle:
             self.assertEqual(handle.read(), "my work\n")
+        answer = self.server.reset_lab("t-lab")   # twice in a row: the backup keeps the real work
+        self.assertEqual(answer["backup"], "")
+        with open(os.path.join(folder, "main.py.bak")) as handle:
+            self.assertEqual(handle.read(), "my work\n")
         os.remove(os.path.join(folder, "main.py"))   # a deleted file comes back too, with no backup
         answer = self.server.reset_lab("t-lab")
         self.assertEqual(answer["backup"], "")

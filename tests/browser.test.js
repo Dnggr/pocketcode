@@ -267,6 +267,17 @@ test("sign-in: a link from another site opens the lab when signed in", async (h)
   assert.strictEqual(h.page.url(), h.url, "address not cleaned up");
 });
 
+test("sign-in: the address with the key, opened from another app or site, opens the lab", async (h) => {
+  // Tapping the address pocketcode prints in Termux opens Chrome from another app; a link from
+  // another site is the stricter case: the new cookie is not sent on the redirect.
+  await h.context.clearCookies();
+  const target = h.url + "?token=" + h.token + "#lab=t-hello";
+  await h.page.goto("http://localhost:" + h.learnPort + "/link?to=" + encodeURIComponent(target));
+  await h.page.click("#go");
+  await h.page.waitForSelector("#lab-bar:not([hidden])", { timeout: 15000 });
+  assert.ok(!h.page.url().includes("token"), h.page.url());
+});
+
 test("sign-in: a link from another site without the key shows the sign-in page", async (h) => {
   await h.context.clearCookies();
   await h.page.goto("http://localhost:" + h.learnPort + "/link?to=" + encodeURIComponent(h.url + "#lab=t-hello"));

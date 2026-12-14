@@ -247,8 +247,9 @@ WAKE = WakeLock()
 class Proc:
     """A running command whose output the page reads in pieces."""
 
-    def __init__(self, argv, cwd, title, env=None, terminal=False):
+    def __init__(self, argv, cwd, title, env=None, terminal=False, idle_limit=True):
         self.title = title
+        self.idle_limit = idle_limit
         self.out = ""
         self.dropped = 0
         self.done = False
@@ -432,15 +433,15 @@ def reap_forever():
     while True:
         time.sleep(REAP_EVERY)
         with PROCS_LOCK:
-            idle = [p for p in PROCS.values() if not p.done and time.time() - p.last_read > IDLE_SECONDS]
+            idle = [p for p in PROCS.values() if not p.done and p.idle_limit and time.time() - p.last_read > IDLE_SECONDS]
         for proc in idle:
             proc._append("\n[PocketCode stopped this run: nobody looked at its output for %d minutes]\n" % max(1, round(IDLE_SECONDS / 60)))
             proc.kill()
 
 
-def start_proc(argv, cwd, title, env=None, terminal=False):
+def start_proc(argv, cwd, title, env=None, terminal=False, idle_limit=True):
     try:
-        proc = Proc(argv, cwd, title, env, terminal)
+        proc = Proc(argv, cwd, title, env, terminal, idle_limit)
     except OSError as error:
         raise ApiError("Could not start %s: %s" % (argv[0], error))
     with PROCS_LOCK:
@@ -797,8 +798,11 @@ def reset_lab(lab_id):
     full = safe_path(relative)
     backup = ""
     if os.path.isfile(full):
-        shutil.copy2(full, full + ".bak")
-        backup = rel(full + ".bak")
+        with open(full, "rb") as handle:
+            unchanged = handle.read() == lab["starter"].encode("utf-8")
+        if not unchanged:   # starting over twice must not replace the backup with the starter
+            shutil.copy2(full, full + ".bak")
+            backup = rel(full + ".bak")
     saved = write_file(relative, lab["starter"])
     return {"path": saved["path"], "stamp": saved["stamp"], "backup": backup,
             "text": lab["starter"].replace("\r\n", "\n").replace("\r", "\n")}
@@ -1198,12 +1202,12 @@ def install_package(name):
         raise ApiError("That does not look like a package name.")
     termux_name = termux_package_for(name)
     if termux_name:
-        return start_proc(["pkg", "install", "-y", termux_name], ROOT, "pkg install " + termux_name)
+        return start_proc(["pkg", "install", "-y", termux_name], ROOT, "pkg install " + termux_name, idle_limit=False)
     arguments = ["install", name]
     if not IS_TERMUX and not in_virtualenv() and externally_managed():
         arguments.insert(1, "--break-system-packages")
         arguments.insert(1, "--user")
-    return start_proc(pip_command(*arguments), ROOT, "pip install " + name)
+    return start_proc(pip_command(*arguments), ROOT, "pip install " + name, idle_limit=False)
 
 
 def uninstall_package(name):
@@ -1216,13 +1220,13 @@ def uninstall_package(name):
         try:
             known = subprocess.run(["dpkg", "-s", "python-" + base], capture_output=True, timeout=20)
             if known.returncode == 0 and b"install ok installed" in known.stdout:
-                return start_proc(["pkg", "uninstall", "-y", "python-" + base], ROOT, "pkg uninstall python-" + base)
+                return start_proc(["pkg", "uninstall", "-y", "python-" + base], ROOT, "pkg uninstall python-" + base, idle_limit=False)
         except (OSError, subprocess.TimeoutExpired):
             pass
     arguments = ["uninstall", "-y", name]
     if not IS_TERMUX and not in_virtualenv() and externally_managed():
         arguments.insert(1, "--break-system-packages")
-    return start_proc(pip_command(*arguments), ROOT, "pip uninstall " + name)
+    return start_proc(pip_command(*arguments), ROOT, "pip uninstall " + name, idle_limit=False)
 
 
 def in_virtualenv():

@@ -32,6 +32,15 @@ class Runs(unittest.TestCase):
         self.assertTrue(self.wait_done(proc, 6), "an unwatched run kept running")
         self.assertIn("nobody", proc.read(0, 0)["text"])
 
+    def test_package_install_is_not_stopped(self):
+        """pip and pkg keep going while the page is away: stopping them half-way breaks things."""
+        key = self.server.start_proc(["sleep", "30"], self.top, "pip install x", idle_limit=False)
+        proc = self.server.get_proc(key)
+        time.sleep(2.5)
+        self.assertFalse(proc.done)
+        proc.kill()
+        self.assertTrue(self.wait_done(proc, 5))
+
     def test_watched_run_keeps_running(self):
         key = self.server.start_proc(["sleep", "30"], self.top, "sleep")
         proc = self.server.get_proc(key)
