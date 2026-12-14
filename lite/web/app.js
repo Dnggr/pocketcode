@@ -2070,9 +2070,37 @@
     })();
     var row = el("div", "lab-done");
     row.appendChild(labButton("Open on PocketLearn", false, function () { backToLearn(id, false); }));
+    row.appendChild(labButton("Start this lab over", false, function () { startLabOver(id); }));
     body.appendChild(row);
     body.scrollTop = 0;
     showOutput(true);
+  }
+  // The server keeps the file as it is as <file>.bak and writes the lab's starting code.
+  function startLabOver(id) {
+    if (running || starting) { toast("Stop the running program first."); return; }
+    var name = labs[id].file;
+    confirmBox("Start this lab over?\nYour " + name + " is kept as " + name + ".bak next to it, and the lab's starting code replaces it.", "Start over").then(function (go) {
+      if (!go) { return; }
+      var path = labFilePath(id);
+      var tab = tabs.filter(function (t) { return t.path === path; })[0];
+      return saveNow(tab).then(function (saved) {
+        if (!saved) { throw new Error("Could not save your work first, so nothing was changed."); }
+        return post("/api/lab/reset", { id: id });
+      }).then(function (answer) {
+        tab = tabs.filter(function (t) { return t.path === answer.path; })[0];
+        if (tab) {
+          tab.saved = answer.text;
+          tab.stamp = answer.stamp || "";
+          tab.doc.setValue(answer.text);   // Undo brings your code back too
+          clearTimeout(tab.timer);
+          markDirty(tab);
+        }
+        return openFile(answer.path).then(function () {
+          if (answer.backup) { loadDir(dir).catch(function () {}); }
+          toast(answer.backup ? "Started over. Your code is in " + baseName(answer.backup) : "Started over");
+        });
+      });
+    }).catch(fail);
   }
   // Expected and actual output line by line, the first line that differs marked in both.
   function labDiff(expected, got) {

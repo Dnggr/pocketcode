@@ -2,6 +2,8 @@
 "use strict";
 const assert = require("assert");
 const { start } = require("./harness");
+const fs = require("fs");
+const path = require("path");
 
 const cases = [];
 function test(name, fn) { cases.push({ name, fn }); }
@@ -130,9 +132,20 @@ test("lab: Check can be stopped", async (h) => {
   assert.ok((await h.page.locator(".lab-test.skip").textContent()).includes("Not run"));
 });
 
+test("lab: Start this lab over keeps the old file as .bak", async (h) => {
+  await openLab(h, "t-hello");
+  await setCode(h, "print('my work')\n");
+  await h.page.tap("#lab-task");
+  await h.page.locator("button", { hasText: "Start this lab over" }).tap();
+  await h.page.locator("#dialog button", { hasText: "Start over" }).tap();
+  await h.page.waitForFunction(() => document.querySelector(".CodeMirror").CodeMirror.getValue() === "name = input()\n");
+  const folder = path.join(h.root, "labs", "t-hello");
+  await h.page.waitForTimeout(1200);   // an autosave would come back here
+  assert.strictEqual(fs.readFileSync(path.join(folder, "greeting.py"), "utf8"), "name = input()\n");
+  assert.strictEqual(fs.readFileSync(path.join(folder, "greeting.py.bak"), "utf8"), "print('my work')\n");
+});
+
 // ---------------------------------------------------------------- files
-const fs = require("fs");
-const path = require("path");
 async function openOnly(h, file) {
   await load(h);
   await h.page.evaluate((f) => localStorage.setItem("pocketcode-lite", JSON.stringify(

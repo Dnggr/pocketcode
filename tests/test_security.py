@@ -395,6 +395,29 @@ class Preview(SecurityTest):
             self.assertNotIn(name, raw)
 
 
+class Files(SecurityTest):
+    def test_large_download_streams_whole(self):
+        data = os.urandom(3 * 1024 * 1024 + 17)
+        with open(os.path.join(self.s.root, "big.bin"), "wb") as handle:
+            handle.write(data)
+        status, raw, headers = self.s.request("GET", "/download/big.bin")
+        self.assertEqual(status, 200)
+        self.assertEqual(raw, data)
+        self.assertEqual(headers["Content-Length"], str(len(data)))
+        status, raw, headers = self.s.request("HEAD", "/download/big.bin")
+        self.assertEqual((status, raw, headers["Content-Length"]), (200, b"", str(len(data))))
+
+    def test_preview_html_gets_reload_script(self):
+        self.write("page/index.html", "<h1>Hi</h1>")
+        status, raw, headers = self.s.request("GET", "/page/index.html", headers={}, port=self.s.preview_port)
+        self.assertEqual(status, 200)
+        self.assertTrue(raw.startswith(b"<h1>Hi</h1>"))
+        self.assertIn(b"__pocketcode/version", raw)
+        self.assertEqual(int(headers["Content-Length"]), len(raw))
+        status, raw, headers = self.s.request("HEAD", "/page/index.html", headers={}, port=self.s.preview_port)
+        self.assertEqual(raw, b"")
+
+
 class LabJson(unittest.TestCase):
     """What PocketLearn sends is checked before anything is written or run."""
 

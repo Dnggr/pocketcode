@@ -686,6 +686,8 @@ LAB_SECONDS = 10      # longest one test may run
 LAB_MAX_BYTES = 256 * 1024
 LAB_MAX_OUTPUT = 1024 * 1024   # output read per test
 LAB_MAX_STDERR = 64 * 1024     # error output kept per test (the rest is read and dropped)
+LAB_MAX_PATTERN = 500          # longest "contains" pattern: a long one can make a regex very slow
+LAB_MAX_QUERY = 5000
 
 
 def lab_folder(lab_id):
@@ -714,8 +716,14 @@ def valid_lab(data, lab_id):
                 raise ApiError("PocketLearn sent a test PocketCode does not understand.")
             clean.append({"name": test["name"], "stdin": str(test.get("stdin") or ""), "args": args, "stdout": test["stdout"]})
         elif isinstance(test.get("query"), str) and isinstance(test.get("rows"), list):
-            clean.append({"name": test["name"], "query": test["query"], "rows": test["rows"]})
+            rows = test["rows"]
+            if len(test["query"]) > LAB_MAX_QUERY or not all(isinstance(row, list) for row in rows) or \
+                    not all(cell is None or isinstance(cell, (str, int, float)) for row in rows for cell in row):
+                raise ApiError("PocketLearn sent a test PocketCode does not understand.")
+            clean.append({"name": test["name"], "query": test["query"], "rows": rows})
         elif isinstance(test.get("contains"), str):
+            if len(test["contains"]) > LAB_MAX_PATTERN:
+                raise ApiError("PocketLearn sent a test PocketCode does not understand.")
             try:
                 re.compile(test["contains"])
             except re.error:
@@ -780,6 +788,20 @@ def open_lab(lab_id):
         with open(full, "w", encoding="utf-8") as handle:
             handle.write(lab["starter"])
     return {"lab": public_lab(lab), "path": rel(full), "created": created}
+
+
+def reset_lab(lab_id):
+    """Start a lab over: the file as it is now is kept as <file>.bak, the starter replaces it."""
+    lab = read_lab(lab_id)
+    relative = "%s/%s/%s" % (LAB_FOLDER, lab_id, lab["file"])
+    full = safe_path(relative)
+    backup = ""
+    if os.path.isfile(full):
+        shutil.copy2(full, full + ".bak")
+        backup = rel(full + ".bak")
+    saved = write_file(relative, lab["starter"])
+    return {"path": saved["path"], "stamp": saved["stamp"], "backup": backup,
+            "text": lab["starter"].replace("\r\n", "\n").replace("\r", "\n")}
 
 
 def read_lab(lab_id):
@@ -897,8 +919,19 @@ def run_lab_test(command, cwd, test, stop=None):
     return {"pass": passed, "got": text[:20000], "note": note, "ended": ""}
 
 
+def lab_sql_authorizer(action, first, second, database, trigger):
+    """SQL lab tests run on a database in memory and must stay there: no ATTACH (which also
+    covers VACUUM INTO, a copy written to a file) and no load_extension()."""
+    if action == sqlite3.SQLITE_ATTACH:
+        return sqlite3.SQLITE_DENY
+    if action == sqlite3.SQLITE_FUNCTION and (second or "").lower() == "load_extension":
+        return sqlite3.SQLITE_DENY
+    return sqlite3.SQLITE_OK
+
+
 def sql_lab_test(text, test):
     connection = sqlite3.connect(":memory:", isolation_level=None)
+    connection.set_authorizer(lab_sql_authorizer)
     deadline = time.time() + LAB_SECONDS
     connection.set_progress_handler(lambda: 1 if time.time() > deadline else 0, 20000)
     try:
@@ -1584,6 +1617,22 @@ def delete(relative):
 # ----------------------------------------------------------------------------- HTTP
 
 
+class LimitedReader:
+    """At most `size` bytes of a file, padded with spaces if it got shorter while being sent, so
+    the answer always matches the Content-Length already sent."""
+
+    def __init__(self, handle, size):
+        self.handle, self.left = handle, size
+
+    def read(self, wanted=-1):
+        if self.left <= 0:
+            return b""
+        wanted = self.left if wanted is None or wanted < 0 else min(wanted, self.left)
+        data = self.handle.read(wanted) or b" " * wanted
+        self.left -= len(data)
+        return data
+
+
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     server_version = "PocketCodeLite"
@@ -1638,9 +1687,14 @@ class Handler(BaseHTTPRequestHandler):
         return (parsed.hostname or "").lower() in ("127.0.0.1", "localhost", "::1") and (parsed.port or 80) == PORT
 
     def send_bytes(self, status, body, content_type, extra=None):
+        self.send_head(status, len(body), content_type, extra)
+        if self.command != "HEAD":
+            self.wfile.write(body)
+
+    def send_head(self, status, length, content_type, extra=None):
         self.send_response(status)
         self.send_header("Content-Type", content_type)
-        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Content-Length", str(length))
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
         for key, value in self.extra_headers:
@@ -1650,8 +1704,6 @@ class Handler(BaseHTTPRequestHandler):
         for key, value in (extra or {}).items():
             self.send_header(key, value)
         self.end_headers()
-        if self.command != "HEAD":
-            self.wfile.write(body)
 
     def send_json(self, data, status=200):
         if status >= 400:
@@ -1667,20 +1719,24 @@ class Handler(BaseHTTPRequestHandler):
         if not os.path.isfile(full):
             self.send_bytes(404, b"Not found", "text/plain; charset=utf-8")
             return
+        extra, tail = {}, b""
         if download:
-            with open(full, "rb") as handle:
-                body = handle.read()
             name = re.sub(r'[^A-Za-z0-9._ -]', "_", os.path.basename(full)) or "file"
-            self.send_bytes(200, body, "application/octet-stream", {"Content-Disposition": 'attachment; filename="%s"' % name})
-            return
-        kind = mimetypes.guess_type(full)[0] or "application/octet-stream"
-        if kind.startswith("text/") or kind in ("application/javascript", "application/json"):
-            kind += "; charset=utf-8"
+            kind, extra = "application/octet-stream", {"Content-Disposition": 'attachment; filename="%s"' % name}
+        else:
+            kind = mimetypes.guess_type(full)[0] or "application/octet-stream"
+            if kind.startswith("text/") or kind in ("application/javascript", "application/json"):
+                kind += "; charset=utf-8"
+            if inject and kind.startswith("text/html"):
+                tail = RELOAD_SNIPPET
+        # Streamed in pieces: a large download or backup never sits in memory as a whole.
         with open(full, "rb") as handle:
-            body = handle.read()
-        if inject and kind.startswith("text/html"):
-            body += RELOAD_SNIPPET
-        self.send_bytes(status, body, kind)
+            size = os.fstat(handle.fileno()).st_size
+            self.send_head(status, size + len(tail), kind, extra)
+            if self.command == "HEAD":
+                return
+            shutil.copyfileobj(LimitedReader(handle, size), self.wfile, 64 * 1024)
+            self.wfile.write(tail)
 
     def send_problem(self, path, message, status):
         """Downloads are opened as a page, so their errors must be a page with a way back."""
@@ -1927,6 +1983,8 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/lab/stop":
             get_lab_job(data.get("job", "")).stop.set()
             return {}
+        if path == "/api/lab/reset":
+            return reset_lab(data.get("id"))
         if path == "/api/lab/info":
             return {"lab": public_lab(read_lab(data.get("id")))}
         if path == "/api/pip":

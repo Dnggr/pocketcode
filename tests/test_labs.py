@@ -91,5 +91,53 @@ class LabCheck(unittest.TestCase):
             self.server.start_lab_job("../bad")
 
 
+    def test_sql_lab_stays_in_memory(self):
+        outside = os.path.join(self.top, "outside")
+        os.makedirs(outside)
+        tests = [{"name": "attach", "query": "ATTACH DATABASE '%s/a.db' AS x" % outside, "rows": []},
+                 {"name": "vacuum", "query": "VACUUM INTO '%s/v.db'" % outside, "rows": []},
+                 {"name": "extension", "query": "SELECT load_extension('%s/nothing')" % outside, "rows": []},
+                 {"name": "control", "query": "SELECT count(*) FROM t", "rows": [[1]]}]
+        self.lab("CREATE TABLE t(a);\nINSERT INTO t VALUES (1);\n", tests, file="q.sql")
+        results = {r["name"]: r for r in self.server.check_lab("t-lab")["results"]}
+        self.assertTrue(results["control"]["pass"], results["control"])
+        for name in ("attach", "vacuum", "extension"):
+            self.assertFalse(results[name]["pass"], name)
+            self.assertIn("authoriz", results[name]["note"], name)
+        self.assertEqual(os.listdir(outside), [])
+        # The lab's own file may not do it either.
+        self.lab("ATTACH DATABASE '%s/b.db' AS y;\nCREATE TABLE t(a);\n" % outside, [tests[3]], file="q.sql")
+        self.assertFalse(self.server.check_lab("t-lab")["results"][0]["pass"])
+        self.assertEqual(os.listdir(outside), [])
+
+    def test_rows_and_patterns_checked(self):
+        def lab(test):
+            return {"id": "t-lab", "file": "q.sql", "tests": [dict(test, name="n")]}
+        self.server.valid_lab(lab({"query": "select 1", "rows": [[1, "a", None, 2.5]]}), "t-lab")
+        for rows in (["x"], [[1], "x"], [1, 2], [[{"a": 1}]], [[[1]]]):
+            with self.assertRaises(self.server.ApiError, msg=rows):
+                self.server.valid_lab(lab({"query": "select 1", "rows": rows}), "t-lab")
+        self.server.valid_lab(lab({"contains": "a" * 500}), "t-lab")
+        with self.assertRaises(self.server.ApiError):
+            self.server.valid_lab(lab({"contains": "a" * 501}), "t-lab")
+        with self.assertRaises(self.server.ApiError):
+            self.server.valid_lab(lab({"query": "x" * 5001, "rows": []}), "t-lab")
+
+    def test_start_over(self):
+        folder = self.lab("my work\n", [{"name": "a", "stdout": "x"}], starter="print('start')\n")
+        answer = self.server.reset_lab("t-lab")
+        self.assertEqual(answer["path"], "labs/t-lab/main.py")
+        self.assertEqual(answer["backup"], "labs/t-lab/main.py.bak")
+        self.assertEqual(answer["text"], "print('start')\n")
+        with open(os.path.join(folder, "main.py")) as handle:
+            self.assertEqual(handle.read(), "print('start')\n")
+        with open(os.path.join(folder, "main.py.bak")) as handle:
+            self.assertEqual(handle.read(), "my work\n")
+        os.remove(os.path.join(folder, "main.py"))   # a deleted file comes back too, with no backup
+        answer = self.server.reset_lab("t-lab")
+        self.assertEqual(answer["backup"], "")
+        self.assertTrue(os.path.isfile(os.path.join(folder, "main.py")))
+
+
 if __name__ == "__main__":
     unittest.main()
