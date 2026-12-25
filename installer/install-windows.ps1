@@ -189,7 +189,7 @@ function Invoke-Main {
     Write-Host 'To use PocketCode:'
     Write-Host "  1. Open Ubuntu (Start menu), or run:  wsl -d $distro"
     Write-Host '  2. In Ubuntu, run:  pocketcode start'
-    Write-Host '  3. In your Windows browser, open:  http://127.0.0.1:8081'
+    Write-Host '  3. In your Windows browser, open the address it prints (it ends in the key of the editor).'
     Write-Host '  Keep the Ubuntu window open while you work: closing it lets Windows stop PocketCode.'
 }
 

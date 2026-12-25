@@ -2,6 +2,7 @@
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -86,6 +87,14 @@ class Key(unittest.TestCase):
         code, again = run(["start"], self.home)
         self.assertIn("already running", again)
         self.assertIn("?token=" + token, again)
+        code, out = run(["stop"], self.home)
+        self.assertIn("stopped", out)
+        # Two at once (the app and you): one starts it, the other sees that it runs.
+        both = [subprocess.Popen(["bash", CLI, "start"], env=dict(os.environ, HOME=self.home), stdout=subprocess.PIPE,
+                                 stderr=subprocess.STDOUT, text=True) for _ in range(2)]
+        for proc in both:
+            out = proc.communicate(timeout=60)[0]
+            self.assertEqual(proc.returncode, 0, out)
         code, out = run(["stop"], self.home)
         self.assertIn("stopped", out)
         code, out = run(["start"], self.home)   # a restart keeps the key: open tabs stay signed in
@@ -246,6 +255,118 @@ class Update(unittest.TestCase):
         self.assertIn("git pull in", out)
         self.assertNotIn("What's new", out)
         self.assertNotIn("INSTALLER RAN", out)
+        # The fix it prints works.
+        self.assertIn("lite/server.py", out)
+        self.assertIn("git -C %s stash" % self.clone, out)
+        git(self.clone, "stash")
+        code, out = run(["update"], self.home)
+        self.assertEqual(code, 0, out)
+        self.assertIn("  - touch server", out)
+
+    def test_offline(self):
+        os.rename(os.path.join(self.top, "origin.git"), os.path.join(self.top, "away"))
+        code, out = run(["update"], self.home)
+        self.assertEqual(code, 1, out)
+        self.assertIn("Is this device online?", out)
+        self.assertNotIn("stash", out)
+
+    def test_cut_off_update(self):
+        self.push("one")
+        lock = os.path.join(self.clone, ".git", "index.lock")
+        open(lock, "w").close()
+        code, out = run(["update"], self.home)
+        self.assertEqual(code, 1, out)
+        self.assertIn("rm -f %s && pocketcode update" % lock, out)
+
+    def test_branch_that_is_gone(self):
+        git(self.seed, "push", "-q", "origin", "main:old-branch")
+        git(self.clone, "fetch", "-q")
+        git(self.clone, "checkout", "-q", "old-branch")
+        git(self.seed, "push", "-q", "origin", ":old-branch")
+        code, out = run(["update"], self.home)
+        self.assertEqual(code, 1, out)
+        self.assertIn("checkout main && pocketcode update", out)
+
+
+class Install(unittest.TestCase):
+    """installer/install-linux.sh with apt-get and pip replaced by commands that do nothing, in a
+    home folder with a space in its name."""
+
+    def setUp(self):
+        self.top = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.top, True)
+        self.home = os.path.join(self.top, "my home")
+        self.stubs = os.path.join(self.top, "stubs")
+        os.makedirs(os.path.join(self.home, "projects"))
+        os.makedirs(self.stubs)
+        self.stub("apt-get", "exit 0")
+        self.stub("sudo", 'exec "$@"')
+        self.stub("python3", 'if [ "${2:-}" = pip ]; then exit 0; fi\nexec %s "$@"' % sys.executable)
+        self.share = os.path.join(self.home, ".local", "share", "pocketcode")
+        self.cli = os.path.join(self.home, ".local", "bin", "pocketcode")
+        self.env = {k: v for k, v in os.environ.items() if k not in ("TERMUX_VERSION", "POCKETCODE_LITE_PORT")}
+        self.env.update(HOME=self.home, PATH=self.stubs + ":" + os.environ["PATH"])
+        self.addCleanup(self.run_cli, "stop")
+
+    def stub(self, name, text):
+        path = os.path.join(self.stubs, name)
+        with open(path, "w") as handle:
+            handle.write("#!/bin/bash\n%s\n" % text)
+        os.chmod(path, 0o755)
+
+    def install(self):
+        done = subprocess.run(["bash", os.path.join(REPO, "installer", "install-linux.sh")], env=self.env,
+                              capture_output=True, text=True, timeout=120)
+        return done.returncode, done.stdout + done.stderr
+
+    def run_cli(self, *arguments, **extra):
+        if not os.path.exists(self.cli):
+            return 1, ""
+        done = subprocess.run([self.cli] + list(arguments), env=dict(self.env, **extra), capture_output=True, text=True, timeout=60)
+        return done.returncode, done.stdout + done.stderr
+
+    def pid(self):
+        with open(os.path.join(self.home, ".local", "state", "pocketcode", "lite.pid")) as handle:
+            return handle.read()
+
+    def test_a_running_editor_is_restarted_on_its_port(self):
+        code, out = self.install()
+        self.assertEqual(code, 0, out)
+        port = str(free_port())
+        code, out = self.run_cli("start", POCKETCODE_LITE_PORT=port)
+        self.assertEqual(code, 0, out)
+        before = self.pid()
+        code, out = self.install()   # an update
+        self.assertEqual(code, 0, out)
+        self.assertIn("restart PocketCode (loads the new version)", out)
+        self.assertIn("running the new version", out)
+        self.assertNotEqual(self.pid(), before)
+        for command in ("status", "url"):   # without the port in the environment
+            self.assertIn("http://127.0.0.1:%s/" % port, self.run_cli(command)[1])
+        code, out = self.run_cli("start", POCKETCODE_LITE_PORT=str(free_port()))
+        self.assertEqual(code, 1, out)
+        self.assertIn("already running on port " + port, out)
+
+    def test_full_disk_keeps_the_installed_version(self):
+        code, out = self.install()
+        self.assertEqual(code, 0, out)
+        with open(os.path.join(self.share, "lite", "MINE"), "w"):
+            pass
+        for part in ("lite", "samples"):
+            # cp copies one file and then finds the disk full.
+            self.stub("cp", 'case "$*" in */%s\\ *) mkdir -p "${@: -1}"; echo "cp: No space left on device" >&2; exit 1 ;; esac\nexec %s "$@"'
+                      % (part, shutil.which("cp")))
+            code, out = self.install()
+            self.assertEqual(code, 1, out)
+            self.assertIn("could not install PocketCode", out)
+            self.assertTrue(os.path.isfile(os.path.join(self.share, "lite", "server.py")), "the working editor is gone")
+            self.assertTrue(os.path.isfile(os.path.join(self.share, "lite", "MINE")))
+        os.remove(os.path.join(self.stubs, "cp"))
+        code, out = self.install()
+        self.assertEqual(code, 0, out)
+        self.assertFalse(os.path.exists(os.path.join(self.share, "lite", "MINE")))
+        self.assertEqual(sorted(n for n in os.listdir(self.share) if n.startswith(("lite", "samples"))), ["lite", "samples"])
+
 
 if __name__ == "__main__":
     unittest.main()

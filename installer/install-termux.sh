@@ -78,25 +78,34 @@ done
 step "pip: tinydb" pip install tinydb || true
 
 echo "== 2. PocketCode =="
+# Every step says "or stop": bash ignores set -e in a function whose result is tested, and a full
+# disk must leave the installed PocketCode as it is, not half of a new one.
 install_files() {
-  install -m 755 "$REPO/bin/pocketcode" "$BIN_DIR/pocketcode"
-  # Termux has no /usr/bin/env; point the shebang at Termux's bash.
-  sed -i "1s|.*|#!$PREFIX/bin/bash|" "$BIN_DIR/pocketcode"
   # A fresh copy each time, so files removed from PocketCode do not linger.
-  rm -rf "$SHARE/lite.new" "$SHARE/samples.new"
-  cp -R "$REPO/lite" "$SHARE/lite.new"
+  rm -rf "$SHARE/lite.new" "$SHARE/samples.new" "$SHARE/lite.old" "$SHARE/samples.old"
+  cp -R "$REPO/lite" "$SHARE/lite.new" || return 1
   # Which PocketCode this is, for the editor's Help (the copy has no .git to ask).
   git -C "$REPO" log -1 --format='%h %cs' >"$SHARE/lite.new/VERSION" 2>/dev/null || rm -f "$SHARE/lite.new/VERSION"
-  cp -R "$REPO/samples" "$SHARE/samples.new"
-  rm -rf "$SHARE/lite" "$SHARE/samples"
-  mv "$SHARE/lite.new" "$SHARE/lite"
-  mv "$SHARE/samples.new" "$SHARE/samples"
+  cp -R "$REPO/samples" "$SHARE/samples.new" || return 1
+  # Termux has no /usr/bin/env; point the shebang at Termux's bash.
+  sed "1s|.*|#!$PREFIX/bin/bash|" "$REPO/bin/pocketcode" >"$BIN_DIR/pocketcode.new" || return 1
+  chmod 755 "$BIN_DIR/pocketcode.new" || return 1
+  # All of it is there: swap. The old folders go last.
+  if [ -e "$SHARE/lite" ]; then mv "$SHARE/lite" "$SHARE/lite.old" || return 1; fi
+  if [ -e "$SHARE/samples" ]; then mv "$SHARE/samples" "$SHARE/samples.old" || return 1; fi
+  mv "$SHARE/lite.new" "$SHARE/lite" || return 1
+  mv "$SHARE/samples.new" "$SHARE/samples" || return 1
+  mv -f "$BIN_DIR/pocketcode.new" "$BIN_DIR/pocketcode" || return 1
+  rm -rf "$SHARE/lite.old" "$SHARE/samples.old"
   # pocketcode update pulls this folder and runs this installer again.
   (cd "$REPO" && pwd -P) >"$SHARE/repo-path"
 }
 step "pocketcode -> $BIN_DIR/pocketcode, editor -> $SHARE/lite" install_files || die "could not install PocketCode. See $LOG"
 # Already running: restart it, or it keeps serving the old version from memory.
-if "$BIN_DIR/pocketcode" status 2>/dev/null | grep -q "running at"; then
+# (Not "status | grep -q": grep leaves at the first match, status dies on the closed pipe, and
+# with pipefail the answer is always no.)
+running() { [[ "$("$BIN_DIR/pocketcode" status 2>/dev/null)" == *"running at"* ]]; }
+if running; then
   step "restart PocketCode (loads the new version)" "$BIN_DIR/pocketcode" restart || true
 fi
 
@@ -137,7 +146,7 @@ if command -v code-server >/dev/null 2>&1 || [ -d "$HOME/.local/share/code-serve
   echo "The full IDE from an older PocketCode is still installed (about 500 MB)."
   echo "PocketCode no longer uses it. Free the space with: pocketcode remove-ide"
 fi
-if "$BIN_DIR/pocketcode" status 2>/dev/null | grep -q "running at"; then
+if running; then
   cat <<'NEXT'
 
 PocketCode is running the new version: reload the editor page (or reopen the app).

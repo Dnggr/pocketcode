@@ -83,23 +83,33 @@ fi
 ok "$BIN_DIR on PATH (~/.bashrc)"
 
 echo "== 2. PocketCode =="
+# Every step says "or stop": bash ignores set -e in a function whose result is tested, and a full
+# disk must leave the installed PocketCode as it is, not half of a new one.
 install_files() {
-  install -m 755 "$REPO/bin/pocketcode" "$BIN_DIR/pocketcode"
   # A fresh copy each time, so files removed from PocketCode do not linger.
-  rm -rf "$SHARE/lite.new" "$SHARE/samples.new"
-  cp -R "$REPO/lite" "$SHARE/lite.new"
+  rm -rf "$SHARE/lite.new" "$SHARE/samples.new" "$SHARE/lite.old" "$SHARE/samples.old"
+  cp -R "$REPO/lite" "$SHARE/lite.new" || return 1
   # Which PocketCode this is, for the editor's Help (the copy has no .git to ask).
   git -C "$REPO" log -1 --format='%h %cs' >"$SHARE/lite.new/VERSION" 2>/dev/null || rm -f "$SHARE/lite.new/VERSION"
-  cp -R "$REPO/samples" "$SHARE/samples.new"
-  rm -rf "$SHARE/lite" "$SHARE/samples"
-  mv "$SHARE/lite.new" "$SHARE/lite"
-  mv "$SHARE/samples.new" "$SHARE/samples"
+  cp -R "$REPO/samples" "$SHARE/samples.new" || return 1
+  cp "$REPO/bin/pocketcode" "$BIN_DIR/pocketcode.new" || return 1
+  chmod 755 "$BIN_DIR/pocketcode.new" || return 1
+  # All of it is there: swap. The old folders go last.
+  if [ -e "$SHARE/lite" ]; then mv "$SHARE/lite" "$SHARE/lite.old" || return 1; fi
+  if [ -e "$SHARE/samples" ]; then mv "$SHARE/samples" "$SHARE/samples.old" || return 1; fi
+  mv "$SHARE/lite.new" "$SHARE/lite" || return 1
+  mv "$SHARE/samples.new" "$SHARE/samples" || return 1
+  mv -f "$BIN_DIR/pocketcode.new" "$BIN_DIR/pocketcode" || return 1
+  rm -rf "$SHARE/lite.old" "$SHARE/samples.old"
   # pocketcode update pulls this folder and runs this installer again.
   (cd "$REPO" && pwd -P) >"$SHARE/repo-path"
 }
 step "pocketcode -> $BIN_DIR/pocketcode, editor -> $SHARE/lite" install_files || die "could not install PocketCode. See $LOG"
 # Already running: restart it, or it keeps serving the old version from memory.
-if "$BIN_DIR/pocketcode" status 2>/dev/null | grep -q "running at"; then
+# (Not "status | grep -q": grep leaves at the first match, status dies on the closed pipe, and
+# with pipefail the answer is always no.)
+running() { [[ "$("$BIN_DIR/pocketcode" status 2>/dev/null)" == *"running at"* ]]; }
+if running; then
   step "restart PocketCode (loads the new version)" "$BIN_DIR/pocketcode" restart || true
 fi
 
@@ -118,7 +128,7 @@ if command -v code-server >/dev/null 2>&1 || [ -d "$HOME/.local/share/code-serve
   echo "PocketCode no longer uses it. Delete its data with: pocketcode remove-ide"
 fi
 echo
-if "$BIN_DIR/pocketcode" status 2>/dev/null | grep -q "running at"; then
+if running; then
   echo "PocketCode is running the new version: reload the editor page."
   echo "The editor now needs its key: if the page asks for it, run: pocketcode open"
   echo "Something wrong? pocketcode doctor"

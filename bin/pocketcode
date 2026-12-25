@@ -83,12 +83,22 @@ pid_alive() { # pid_alive <pid-file>
   return 0
 }
 lite_running() { pid_alive "$LITE_PID_FILE"; }
+# The port the running editor was started on: its command line says so.
+running_port() {
+  lite_running || return 1
+  tr '\0' '\n' <"/proc/$(cat "$LITE_PID_FILE")/cmdline" 2>/dev/null | sed -n '/^--port$/{n;p;}'
+}
+# Started once with POCKETCODE_LITE_PORT=8085: stop, status, url, update... mean that editor too.
+if [ -z "${POCKETCODE_LITE_PORT:-}" ]; then
+  RUNNING_PORT=$(running_port || true)
+  case "$RUNNING_PORT" in '' | *[!0-9]*) ;; *) LITE_PORT=$RUNNING_PORT ;; esac
+fi
 
 # --noproxy: a proxy set in the environment must not be asked for an address on this device.
 lite_healthy() {
   local py
   if command -v curl >/dev/null 2>&1; then
-    curl -fsS --noproxy '*' -m 3 "$(lite_url)/healthz" 2>/dev/null | grep -q pocketcode-lite
+    [[ "$(curl -fsS --noproxy '*' -m 3 "$(lite_url)/healthz" 2>/dev/null)" == *pocketcode-lite* ]]
     return
   fi
   py=$(python_bin)
@@ -175,7 +185,7 @@ stop_tree() {
 }
 
 cmd_start() {
-  local py
+  local py other
   if lite_answers; then
     lite_adopt || true
     echo "[ OK ] PocketCode is already running."
@@ -190,6 +200,12 @@ cmd_start() {
   if [ ! -f "$LITE_DIR/server.py" ]; then
     echo "[FAIL] PocketCode is not installed ($LITE_DIR/server.py is missing)."
     echo "       fix: run the PocketCode installer again"
+    return 1
+  fi
+  other=$(running_port || true)
+  if [ -n "$other" ] && [ "$other" != "$LITE_PORT" ]; then
+    echo "[FAIL] PocketCode is already running on port $other, and there can be only one."
+    echo "       fix: pocketcode stop, then start it on port $LITE_PORT"
     return 1
   fi
   if lite_running; then
@@ -217,7 +233,17 @@ cmd_start() {
   # --daemon: the server detaches itself, so it keeps running after this command (or the
   # launcher app's request that ran it) has finished. It writes its own PID file.
   rm -f "$LITE_PID_FILE"
-  if ! "$py" "$LITE_DIR/server.py" --port "$LITE_PORT" --state-dir "$RUN_DIR" --daemon --pidfile "$LITE_PID_FILE" --log "$LITE_LOG_FILE" >"$LITE_LOG_FILE" 2>&1; then
+  # Keep what the editor wrote before (why did it stop?), but not for ever.
+  if [ "$(wc -c 2>/dev/null <"$LITE_LOG_FILE" || echo 0)" -gt 200000 ]; then mv -f "$LITE_LOG_FILE" "$LITE_LOG_FILE.old"; fi
+  echo "--- start $(date '+%Y-%m-%d %H:%M:%S')" >>"$LITE_LOG_FILE"
+  if ! "$py" "$LITE_DIR/server.py" --port "$LITE_PORT" --state-dir "$RUN_DIR" --daemon --pidfile "$LITE_PID_FILE" --log "$LITE_LOG_FILE" >>"$LITE_LOG_FILE" 2>&1; then
+    # Two starts at once (the app and you): the other one was faster, and that is fine.
+    if lite_healthy; then
+      lite_adopt || true
+      echo "[ OK ] PocketCode is already running."
+      print_open
+      return 0
+    fi
     echo "[FAIL] PocketCode did not start:"
     tail -n 5 "$LITE_LOG_FILE" 2>/dev/null || true
     return 1
@@ -319,6 +345,33 @@ repo_dir() {
   return 1
 }
 
+# Why git pull did not work, and what to type.
+explain_pull() { # explain_pull <repo>
+  local repo=$1 at branch changed
+  export GIT_TERMINAL_PROMPT=0   # never wait for a password here
+  at=$(printf '%q' "$repo")
+  branch=$(git -C "$repo" symbolic-ref --quiet --short HEAD || true)
+  changed=$(git -C "$repo" status --porcelain --untracked-files=no 2>/dev/null || true)
+  if [ -e "$repo/.git/index.lock" ]; then
+    echo "[FAIL] An earlier update was cut off half-way and left a lock behind."
+    echo "       fix: rm -f $at/.git/index.lock && pocketcode update"
+  elif ! git -C "$repo" ls-remote origin HEAD >/dev/null 2>&1; then
+    echo "[FAIL] Could not reach the place PocketCode is downloaded from. Is this device online?"
+    echo "       Nothing was changed. Try again later: pocketcode update"
+  elif [ -z "$branch" ] || ! git -C "$repo" ls-remote --exit-code --heads origin "$branch" >/dev/null 2>&1; then
+    echo "[FAIL] The PocketCode in $repo is on a version that gets no updates any more."
+    echo "       fix: git -C $at checkout main && pocketcode update"
+  elif [ -n "$changed" ]; then
+    echo "[FAIL] git pull in $repo did not work: files of PocketCode itself were changed there:"
+    printf '%s\n' "$changed" | sed -n '1,5s/^/         /p'
+    echo "       fix (puts those changes aside; your own projects are not touched):"
+    echo "            git -C $at stash && pocketcode update"
+  else
+    echo "[FAIL] git pull in $repo did not work. What git said is above."
+    echo "       fix: git -C $at status"
+  fi
+}
+
 cmd_update() {
   local repo installer
   if ! repo=$(repo_dir); then
@@ -327,11 +380,15 @@ cmd_update() {
     echo "            then: bash ~/pocketcode/installer/install-$([ "$IS_TERMUX" -eq 1 ] && echo termux || echo linux).sh"
     return 1
   fi
+  if ! command -v git >/dev/null 2>&1; then
+    echo "[FAIL] git is not installed, and the update needs it."
+    echo "       fix: $([ "$IS_TERMUX" -eq 1 ] && echo pkg || echo sudo apt) install -y git"
+    return 1
+  fi
   local before after count
   before=$(git -C "$repo" rev-parse HEAD 2>/dev/null || echo "")
   if ! git -C "$repo" pull --ff-only; then
-    echo "[FAIL] git pull in $repo did not work (changed files there, or no internet)."
-    echo "       fix: cd $repo && git status"
+    explain_pull "$repo"
     return 1
   fi
   echo "[ OK ] Downloaded the latest PocketCode"
