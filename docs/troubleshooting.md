@@ -9,7 +9,7 @@ Logs:
 | What | Where |
 |---|---|
 | Installer | Linux/WSL2: `~/.local/share/pocketcode/install.log` · Android: `$PREFIX/share/pocketcode/install.log` |
-| Editor | `~/.local/state/pocketcode/lite.log` |
+| Editor | `~/.local/state/pocketcode/lite.log` (the older part of a long one: `lite.log.old`) |
 
 ---
 
@@ -22,6 +22,11 @@ Android: run the installer again: `bash ~/pocketcode/installer/install-termux.sh
 **The app says "PocketCode did not start"**
 Open Termux and run `pocketcode start`, then read what it prints. If the command is missing or old,
 run `cd ~/pocketcode && git pull && bash installer/install-termux.sh`.
+
+**`pocketcode update` says "git pull ... did not work"**
+The line after it says why and gives the command that fixes it: no internet, files of PocketCode itself
+that were changed, an update that was cut off, or a branch that no longer exists. The installed editor
+keeps working meanwhile.
 
 **The page does not load at `http://127.0.0.1:8081`**
 
@@ -80,6 +85,13 @@ Android: `pkg install nodejs-lts`. Linux/WSL2: `sudo apt install nodejs`.
 **"[… characters of output skipped …]" appears**
 The program printed faster than a phone can show. The newest output is kept; write to a file if you
 need all of it.
+
+**"The program crashed" after a C or C++ run**
+The line says why (memory that is not yours, a division by zero, an abort). Most often it is an array index past
+the end, a pointer that was never set, or `scanf("%d", n)` without the `&`.
+
+**"Nothing after BEGIN was saved" in SQL**
+The file starts a transaction with `BEGIN` and never ends it. Add `COMMIT;` at the end.
 
 **My web page does not update in the browser**
 It reloads by itself about a second after you stop typing (the editor saves first). If the tab was

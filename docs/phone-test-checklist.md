@@ -37,9 +37,12 @@ Do each with the lab page open in the phone's browser and tap **Open in PocketCo
 4. Tap **Check**. Write a wrong answer: the failed test shows *Your program gave*. Fix it: all pass.
 5. Write `while True: pass` and tap **Check**: the button turns into **Stop**; tap it. The status
    says *Stopped: 0 of N pass* within a few seconds.
-6. **Task → Start this lab over → Start over:** the starting code is back, and the files drawer
+6. **An old link stays closed:** open a lab from its link, open another file, press Home, let Android close
+   the app (or turn on *Don't keep activities*), and open PocketCode from the recent apps: your file is
+   shown, not the lab again.
+7. **Task → Start this lab over → Start over:** the starting code is back, and the files drawer
    shows `<file>.bak` with your code.
-7. Make every test pass, tap **Back to PocketLearn ✓**: the lab opens in the phone's browser
+8. Make every test pass, tap **Back to PocketLearn ✓**: the lab opens in the phone's browser
    (where you are signed in to PocketLearn) and shows it as solved.
 
 ## 3. Start, stop, restart
@@ -54,6 +57,13 @@ Do each with the lab page open in the phone's browser and tap **Open in PocketCo
 5. Slow phone check: while a C++ file compiles (first run), swipe the app away and open it again.
    The editor must not be restarted (the compile finishes; `pocketcode status` still shows the
    same process; the log has no new start).
+6. Answer **Deny** to the Termux permission: the app says what to do. Allow it in the phone's settings and go
+   back to the app: it goes on by itself, without **Try again**.
+7. Disable Termux (phone settings → Apps → Termux → Disable) and open the app: it says so at once, not after two
+   minutes. Enable it again.
+8. While the app says *Starting PocketCode…*, turn the phone sideways: the text can be scrolled, and the start goes on.
+9. The start screen and ⚙ → **Help** show the app's version (0.2.0 or later).
+10. Files drawer → **Import**: pick two or more files at once; all of them arrive.
 
 ## 4. The key (sign-in)
 
