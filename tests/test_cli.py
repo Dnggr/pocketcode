@@ -30,10 +30,20 @@ class Help(unittest.TestCase):
 
 
 def free_port():
+    """A port whose next one, the preview's, is free too. Below 32768: outgoing connections take
+    theirs from above it, and one could grab the port between this check and the start."""
+    import random
     import socket
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
+    for _ in range(200):
+        port = random.randrange(20000, 32000)
+        try:
+            with socket.socket() as a, socket.socket() as b:
+                a.bind(("127.0.0.1", port))
+                b.bind(("127.0.0.1", port + 1))
+            return port
+        except OSError:
+            continue
+    raise RuntimeError("no two free ports next to each other")
 
 
 class Key(unittest.TestCase):
