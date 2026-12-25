@@ -16,7 +16,7 @@ are refused even with the key.
 
 import argparse
 import codecs
-import queue
+import errno
 import hashlib
 import hmac
 import html
@@ -24,6 +24,7 @@ import json
 import math
 import mimetypes
 import os
+import queue
 import re
 import secrets
 import select
@@ -254,6 +255,10 @@ class WakeLock:
 WAKE = WakeLock()
 
 
+# git log, git diff, man... would stop at "Press RETURN" in a pager the output panel cannot drive.
+NO_PAGER = {"PAGER": "cat", "GIT_PAGER": "cat"}
+
+
 class Proc:
     """A running command whose output the page reads in pieces."""
 
@@ -269,10 +274,12 @@ class Proc:
         self.last_read = self.started
         self.master = None
         self.io_lock = threading.Lock()
+        self.typed = queue.Queue()   # input on its way to the program (None: end of input)
+        self.typist = None
         self.drained = threading.Event()
         full_env = dict(os.environ)
         full_env.update({"PYTHONUNBUFFERED": "1", "PYTHONIOENCODING": "utf-8", "FORCE_COLOR": "0", "NO_COLOR": "1",
-                         "TERM": "dumb", "PYTHON_BASIC_REPL": "1", "PYTHON_COLORS": "0"})
+                         "TERM": "dumb", "PYTHON_BASIC_REPL": "1", "PYTHON_COLORS": "0"}, **NO_PAGER)
         # A NODE_OPTIONS left over from the old full IDE (or the shell) must not leak into programs.
         full_env.pop("NODE_OPTIONS", None)
         if env:
@@ -290,6 +297,7 @@ class Proc:
                 attrs[1] &= ~termios.ONLCR   # keep "\n" as it is
                 attrs[3] &= ~termios.ECHO    # the page shows what was typed itself
                 termios.tcsetattr(slave, termios.TCSANOW, attrs)
+                os.set_blocking(self.master, False)   # see _send
             except Exception:
                 if self.master is not None:
                     os.close(self.master)
@@ -332,6 +340,8 @@ class Proc:
                         break
                     continue
                 data = os.read(fd, 65536)
+            except BlockingIOError:
+                continue
             except (OSError, ValueError):   # a terminal reports the program's exit this way
                 data = b""
             if not data:
@@ -387,30 +397,53 @@ class Proc:
             }
 
     def write(self, text):
+        self._type(text.encode("utf-8", "replace"))
+
+    def end_input(self):
+        """Tell the program there is no more input (Ctrl+D)."""
+        self._type(None)
+
+    def _type(self, data):
+        """Hand input over from a thread of its own: a program that is not reading (yet) must not
+        keep the page's request waiting."""
         with self.io_lock:
-            if self.closed or self.done:
+            if self.done:
                 return
+            self.typed.put(data)
+            if self.typist is None:
+                self.typist = threading.Thread(target=self._type_forever, daemon=True)
+                self.typist.start()
+
+    def _type_forever(self):
+        while not self.done:
+            try:
+                data = self.typed.get(timeout=1)
+            except queue.Empty:
+                continue
             try:
                 if self.master is not None:
-                    os.write(self.master, text.encode("utf-8"))
+                    self._send(b"\x04" + self.eof_text.encode("utf-8") if data is None else data)
+                elif data is None:
+                    self.popen.stdin.close()
                 else:
-                    self.popen.stdin.write(text.encode("utf-8"))
+                    self.popen.stdin.write(data)
                     self.popen.stdin.flush()
             except (OSError, ValueError):
                 pass
 
-    def end_input(self):
-        """Tell the program there is no more input (Ctrl+D)."""
-        with self.io_lock:
-            if self.closed or self.done:
-                return
-            try:
-                if self.master is not None:
-                    os.write(self.master, b"\x04" + self.eof_text.encode("utf-8"))
-                else:
-                    self.popen.stdin.close()
-            except (OSError, ValueError):
-                pass
+    def _send(self, data):
+        """Write to the terminal. It holds about 4 KB: wait for the program to read, and give up
+        when the program has ended (a plain write would wait forever then)."""
+        while data and not self.done:
+            with self.io_lock:
+                if self.closed or self.master is None:
+                    return
+                try:
+                    data = data[os.write(self.master, data[:4096]):]
+                    continue
+                except BlockingIOError:
+                    pass
+            time.sleep(0.05)
 
     def kill(self):
         if self.done:
@@ -433,7 +466,7 @@ class Proc:
 
 PROCS = {}
 PROCS_LOCK = threading.Lock()
-NEXT_ID = [1]
+NEXT_ID = [int(time.time())]   # not 1: a page still asking about a run from before a restart must not get another one
 _reaper = []
 
 
@@ -473,6 +506,11 @@ def running_procs():
         return [{"id": key, "title": proc.title} for key, proc in PROCS.items() if not proc.done]
 
 
+def finished_procs():
+    with PROCS_LOCK:
+        return [{"id": key, "title": proc.title} for key, proc in PROCS.items() if proc.done]
+
+
 def get_proc(proc_id):
     with PROCS_LOCK:
         proc = PROCS.get(str(proc_id))
@@ -509,9 +547,32 @@ def build_dir():
     return folder
 
 
+INCLUDE = re.compile(rb'^[ \t]*#[ \t]*include[ \t]*"([^"\r\n]+)"', re.M)
+
+
+def included_files(full):
+    """The user's own files a C or C++ file includes ("util.c", "lib/shapes.h"), and what those
+    include in turn."""
+    found, todo = [], [full]
+    while todo and len(found) < 200:
+        current = todo.pop()
+        try:
+            with open(current, "rb") as handle:
+                names = INCLUDE.findall(handle.read(MAX_FILE))
+        except OSError:
+            continue
+        for name in names:
+            path = os.path.normpath(os.path.join(os.path.dirname(current), os.fsdecode(name)))
+            if path not in found and path != full and os.path.isfile(path):
+                found.append(path)
+                todo.append(path)
+    return sorted(found)
+
+
 def compiled_program(compiler, full):
     """(path of the cached program, True if it is already built). The key covers the compiler,
-    the source and the header files next to it, so changing any of them compiles again."""
+    the source, the header files next to it and every file of the user's it includes, so
+    changing any of them compiles again."""
     digest = hashlib.sha1(compiler.encode("utf-8", "surrogateescape"))
     with open(full, "rb") as handle:
         digest.update(handle.read())
@@ -520,10 +581,11 @@ def compiled_program(compiler, full):
         headers = sorted(n for n in os.listdir(folder) if n.lower().endswith((".h", ".hpp", ".hh")))
     except OSError:
         headers = []
-    for name in headers:
+    paths = [os.path.join(folder, name) for name in headers]
+    for path in paths + [p for p in included_files(full) if p not in paths]:
         try:
-            with open(os.path.join(folder, name), "rb") as handle:
-                digest.update(name.encode("utf-8", "surrogateescape") + b"\0" + handle.read())
+            with open(path, "rb") as handle:
+                digest.update(os.path.relpath(path, folder).encode("utf-8", "surrogateescape") + b"\0" + handle.read())
         except OSError:
             pass
     cache = build_dir()
@@ -621,7 +683,10 @@ def run_sql(full, text):
     results = []
     # Autocommit: each statement is saved at once, and BEGIN / COMMIT / ROLLBACK in the file
     # behave exactly as written.
-    connection = sqlite3.connect(database, timeout=5, isolation_level=None)
+    try:
+        connection = sqlite3.connect(database, timeout=5, isolation_level=None)
+    except sqlite3.Error as error:
+        raise ApiError("Cannot open the database file %s: %s" % (rel(database), error))
     connection.text_factory = lenient_text
     statements = [(statement, strip_sql_comments(statement)) for statement in split_sql(text)]
     # One transaction around the whole file makes a long list of INSERTs fast on phone storage.
@@ -669,16 +734,26 @@ def run_sql(full, text):
                     message = "Stopped: the statement ran longer than %d seconds." % SQL_SECONDS
                 results.append({"sql": bare, "error": message})
                 break  # like the sqlite3 program with -bail: later statements would only add noise
-    finally:
-        try:
-            if connection.in_transaction:
-                if own:
-                    connection.rollback()  # a BEGIN the file never finished
-                else:
+        if not own:
+            lost, at = "", ""
+            if not connection.in_transaction:
+                # SQLite itself undid everything (a full disk, an OR ROLLBACK).
+                lost = results[-1].get("error", "") if results else ""
+                if lost:
+                    at = results.pop()["sql"]
+            else:
+                connection.set_progress_handler(None, 0)
+                try:
                     connection.commit()    # everything that ran, as when each statement saved itself
-        except sqlite3.Error:
-            pass
-        connection.close()
+                except sqlite3.Error as error:
+                    lost = "another program is using the database. Stop it and run this again." if "locked" in str(error) else str(error)
+            if lost:
+                # The "OK" of each statement is not true any more: only say what happened.
+                results = [r for r in results if "message" not in r]
+                quiet = 0
+                results.append({"sql": at, "error": "Nothing was saved: " + lost})
+    finally:
+        connection.close()   # rolls back a BEGIN the file never finished
     if quiet:
         results.append({"sql": "", "message": "%d more statement%s ran OK (not listed)" % (quiet, "" if quiet == 1 else "s")})
     return {"database": rel(database), "results": results}
@@ -790,14 +865,11 @@ def open_lab(lab_id):
         if not os.path.isfile(saved):
             raise
         lab = read_lab(lab_id)   # offline: the copy from last time still works
-    os.makedirs(folder, exist_ok=True)
-    with open(saved, "w", encoding="utf-8") as handle:
-        json.dump(lab, handle)
+    replace_file(saved, json.dumps(lab).encode("utf-8"))
     full = os.path.join(folder, lab["file"])
     created = not os.path.exists(full)
     if created:
-        with open(full, "w", encoding="utf-8") as handle:
-            handle.write(lab["starter"])
+        replace_file(full, lab["starter"].encode("utf-8", "replace"))
     return {"lab": public_lab(lab), "path": rel(full), "created": created}
 
 
@@ -876,7 +948,7 @@ def _feed(pipe, data):
 
 def run_lab_test(command, cwd, test, stop=None):
     """Run one test. "ended" says why it stopped early: "timeout", "stopped" or ""."""
-    env = dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONUNBUFFERED="1", NO_COLOR="1", TERM="dumb")
+    env = dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONUNBUFFERED="1", NO_COLOR="1", TERM="dumb", **NO_PAGER)
     env.pop("NODE_OPTIONS", None)
     proc = subprocess.Popen(command + test["args"], cwd=cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                             stderr=subprocess.PIPE, env=env, start_new_session=True)
@@ -1173,9 +1245,7 @@ def upload(relative, encoded):
         data = base64.b64decode(encoded, validate=True)
     except (binascii.Error, ValueError):
         raise ApiError("Bad upload.")
-    os.makedirs(os.path.dirname(full), exist_ok=True)
-    with open(full, "wb") as handle:
-        handle.write(data)
+    replace_file(full, data)
     return {"path": rel(full)}
 
 
@@ -1432,6 +1502,14 @@ def search(needle):
 
 
 MAX_ZIP = 200 * 1024 * 1024
+DISK_FULL = (errno.ENOSPC, errno.EDQUOT, errno.EFBIG)
+
+
+def close_quietly(handle):
+    try:
+        handle.close()
+    except OSError:
+        pass   # what was still to be written did not fit either
 
 
 def make_zip(relative):
@@ -1457,8 +1535,14 @@ def make_zip(relative):
                     if total > MAX_ZIP:
                         raise ApiError("This folder is larger than 200 MB. Download its subfolders one at a time.")
                     archive.write(full, inside)
-                except OSError:
+                except OSError as error:
+                    if error.errno in DISK_FULL:
+                        raise
                     continue   # unreadable: leave it out, keep the rest
+    except OSError as error:
+        close_quietly(out)
+        raise ApiError("There is not enough free space on the phone to make the zip." if error.errno in DISK_FULL
+                       else "Could not make the zip: %s" % (error.strerror or error))
     except BaseException:
         out.close()
         raise
@@ -1490,7 +1574,9 @@ def read_file(relative):
     except UnicodeDecodeError:
         # Editing would silently damage every character that is not UTF-8.
         raise ApiError("That file is not UTF-8 text, so it cannot be edited here without damaging it.")
-    crlf = "\r\n" in text
+    # A save writes one kind of line ending: the one most lines have. (One stray "\r\n" in a
+    # shell script must not turn every line into a Windows line, which breaks the script.)
+    crlf = text.count("\r\n") * 2 > text.count("\n")
     # The editor counts a lone "\r" as a line break too, so give it the text it would make of it.
     return {"path": rel(full), "text": text.replace("\r\n", "\n").replace("\r", "\n"), "crlf": crlf, "stamp": content_stamp(data)}
 
@@ -1505,48 +1591,64 @@ def content_stamp(data):
 WRITE_LOCK = threading.Lock()
 
 
+def replace_file(full, data):
+    """Put data in a file in one step: whatever goes wrong half-way (a full disk, the phone
+    switching off), the file is either the old one or the new one, never an empty or cut one."""
+    folder = os.path.dirname(full)
+    os.makedirs(folder, exist_ok=True)
+    handle, temporary = tempfile.mkstemp(prefix=".pocketcode-", suffix=".tmp", dir=folder)
+    try:
+        with os.fdopen(handle, "wb") as out:
+            out.write(data)
+            out.flush()
+            try:
+                os.fsync(out.fileno())
+            except OSError as error:
+                if error.errno in DISK_FULL + (errno.EIO,):
+                    raise
+                # some kinds of shared storage cannot do this
+        try:
+            shutil.copymode(full, temporary)   # an executable script stays executable
+        except OSError:
+            try:
+                os.chmod(temporary, 0o644)
+            except OSError:
+                pass   # shared phone storage has no file modes
+        os.replace(temporary, full)
+    except BaseException:
+        try:
+            os.remove(temporary)
+        except OSError:
+            pass
+        raise
+
+
 def write_file(relative, text, crlf=False, stamp=""):
     full = safe_path(relative)
     if full == ROOT or os.path.isdir(full):
         raise ApiError("That is a folder.")
     if crlf:
         text = text.replace("\r\n", "\n").replace("\n", "\r\n")   # keep Windows line endings
-    data = text.encode("utf-8")
+    # "replace": half an emoji (deleting one can leave that) must not make every save fail.
+    data = text.encode("utf-8", "replace")
     if len(data) > MAX_FILE:
         raise ApiError("That file is too large to save here (over 2 MB).")
-    folder = os.path.dirname(full)
     # One save at a time, each through its own temporary file: two saves of the same file
     # (autosave and Run, a double tap) can never mix their contents.
     with WRITE_LOCK:
         # Another tab, the app, or a program changed the file since this page loaded it:
         # do not silently replace that work.
-        if stamp and os.path.isfile(full):
+        on_disk = None
+        if os.path.isfile(full):
             try:
                 with open(full, "rb") as current:
                     on_disk = current.read(MAX_FILE + 1)
             except OSError:
-                on_disk = None
-            if on_disk is not None and on_disk != data and content_stamp(on_disk) != stamp:
-                raise ApiError("This file was changed somewhere else.", 409)
-        os.makedirs(folder, exist_ok=True)
-        handle, temporary = tempfile.mkstemp(prefix=".pocketcode-", suffix=".tmp", dir=folder)
-        try:
-            with os.fdopen(handle, "wb") as out:
-                out.write(data)
-            try:
-                shutil.copymode(full, temporary)   # an executable script stays executable
-            except OSError:
-                try:
-                    os.chmod(temporary, 0o644)
-                except OSError:
-                    pass   # shared phone storage has no file modes
-            os.replace(temporary, full)
-        except BaseException:
-            try:
-                os.remove(temporary)
-            except OSError:
                 pass
-            raise
+        if stamp and on_disk is not None and on_disk != data and content_stamp(on_disk) != stamp:
+            raise ApiError("This file was changed somewhere else.", 409)
+        if on_disk != data:
+            replace_file(full, data)
         new_stamp = content_stamp(data)
     bump_version()
     return {"path": rel(full), "stamp": new_stamp}
@@ -1928,7 +2030,7 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/packages":
             return {"packages": list_packages()}
         if path == "/api/procs":
-            return {"running": running_procs()}
+            return {"running": running_procs(), "finished": finished_procs()}
         if path == "/api/db":
             return browse_db(query.get("path", ""), query.get("table", ""))
         raise ApiError("Not found.", 404)
