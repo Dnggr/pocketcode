@@ -37,6 +37,7 @@ import sys
 import tempfile
 import threading
 import time
+import warnings
 import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, quote, unquote, urlparse
@@ -277,6 +278,7 @@ class Proc:
         self.typed = queue.Queue()   # input on its way to the program (None: end of input)
         self.typist = None
         self.drained = threading.Event()
+        self.stopped = False   # by Stop, or because nobody watched
         full_env = dict(os.environ)
         full_env.update({"PYTHONUNBUFFERED": "1", "PYTHONIOENCODING": "utf-8", "FORCE_COLOR": "0", "NO_COLOR": "1",
                          "TERM": "dumb", "PYTHON_BASIC_REPL": "1", "PYTHON_COLORS": "0"}, **NO_PAGER)
@@ -393,6 +395,7 @@ class Proc:
                 "next": self.dropped + len(self.out),
                 "done": self.done,
                 "code": self.code,
+                "crash": "" if self.stopped else crash_reason(self.code),
                 "seconds": round(time.time() - self.started, 1),
             }
 
@@ -448,20 +451,56 @@ class Proc:
     def kill(self):
         if self.done:
             return
+        self.stopped = True
         try:
             os.killpg(self.popen.pid, signal.SIGTERM)
         except OSError:
             pass
 
+        def survivors():
+            try:
+                os.killpg(self.popen.pid, 0)
+                return True
+            except OSError:
+                return False
+
         def force():
-            time.sleep(2)
-            if not self.done:
+            left = True
+            for _ in range(20):
+                time.sleep(0.1)
+                left = survivors()
+                if not left:
+                    break
+            if left:   # the program, or something it started that ignores SIGTERM
                 try:
                     os.killpg(self.popen.pid, signal.SIGKILL)
                 except OSError:
                     pass
 
         threading.Thread(target=force, daemon=True).start()
+
+
+SIGNALS = {
+    signal.SIGSEGV: "It used memory that is not its own (segmentation fault). In C and C++ that is usually an array "
+                    "index past the end, a pointer that points nowhere, or scanf without &.",
+    signal.SIGBUS: "It used memory that is not its own (bus error): look at pointers and array indexes.",
+    signal.SIGFPE: "It divided a whole number by zero.",
+    signal.SIGABRT: "It stopped itself (abort): a failed assert, an exception nobody caught, or memory it damaged or freed twice.",
+    signal.SIGILL: "It ran into code that makes no sense: in C++ often a function that should return a value and does not.",
+    signal.SIGTRAP: "It ran into a trap: in C++ often a function that should return a value and does not.",
+    signal.SIGKILL: "The system ended it, probably because the phone ran out of memory.",
+}
+
+
+def crash_reason(code):
+    """Why a program ended by a signal ended, or "". A shell would print "Segmentation fault";
+    without one the program just stops, which tells a beginner nothing."""
+    if code is None or code >= 0:
+        return ""
+    try:
+        return SIGNALS.get(signal.Signals(-code), "")
+    except ValueError:
+        return ""
 
 
 PROCS = {}
@@ -655,7 +694,9 @@ def split_sql(text):
     Lines that start with a dot (.tables, .headers on) are returned on their own."""
     statements, current = [], ""
     for line in text.splitlines(keepends=True):
-        if not current.strip() and line.lstrip().startswith("."):
+        if line.lstrip().startswith(".") and not strip_sql_comments(current):
+            # Comments before it are not a statement either: without this, the dot command and
+            # everything up to the next semicolon would count as one.
             statements.append(line.strip())
             current = ""
             continue
@@ -681,6 +722,8 @@ def run_sql(full, text):
     """Run a .sql file on the SQLite database next to it (same name, .db)."""
     database = os.path.splitext(full)[0] + ".db"
     results = []
+    # Half an emoji or a NUL (part of a selection, a broken file) would stop SQLite's parser.
+    text = text.encode("utf-8", "replace").decode("utf-8").replace("\0", " ")
     # Autocommit: each statement is saved at once, and BEGIN / COMMIT / ROLLBACK in the file
     # behave exactly as written.
     try:
@@ -714,10 +757,11 @@ def run_sql(full, text):
                 if cursor.description:
                     rows = cursor.fetchmany(MAX_ROWS + 1)
                     more = len(rows) > MAX_ROWS
+                    cursor.close()   # a query with rows left keeps its table locked: DROP TABLE would fail
                     results.append({
                         "sql": bare,
                         "columns": [column[0] for column in cursor.description],
-                        "rows": [[cell_text(cell) for cell in row] for row in rows[:MAX_ROWS]],
+                        "rows": [[grid_cell(cell) for cell in row] for row in rows[:MAX_ROWS]],
                         "more": more,
                     })
                 else:
@@ -728,7 +772,7 @@ def run_sql(full, text):
                         quiet += 1   # thousands of "OK" lines would only bury the results
                     else:
                         results.append({"sql": bare, "message": message})
-            except sqlite3.Error as error:
+            except (sqlite3.Error, sqlite3.Warning) as error:
                 message = str(error)
                 if time.time() > deadline:
                     message = "Stopped: the statement ran longer than %d seconds." % SQL_SECONDS
@@ -752,6 +796,9 @@ def run_sql(full, text):
                 results = [r for r in results if "message" not in r]
                 quiet = 0
                 results.append({"sql": at, "error": "Nothing was saved: " + lost})
+        elif connection.in_transaction:
+            results.append({"sql": "", "error": "Nothing after BEGIN was saved: the transaction was never finished. "
+                                               "End it with COMMIT; (or ROLLBACK; to undo it on purpose)."})
     finally:
         connection.close()   # rolls back a BEGIN the file never finished
     if quiet:
@@ -1001,7 +1048,11 @@ def run_lab_test(command, cwd, test, stop=None):
     note = ""
     if code != 0:
         passed = False
-        note = stderr.strip()[-1500:] or "The program ended with error code %d." % code
+        note = stderr.strip()[-1500:]
+        reason = crash_reason(code)
+        if reason:
+            note = (note + "\n" if note else "") + "The program crashed. " + reason
+        note = note or "The program ended with error code %d." % code
     return {"pass": passed, "got": text[:20000], "note": note, "ended": ""}
 
 
@@ -1147,6 +1198,14 @@ def cell_text(value):
     return text
 
 
+def grid_cell(value):
+    """A cell for the page's tables. 2.0 must not become 2 there (JavaScript has one kind of
+    number): the difference between 4 / 2 and 4 / 2.0 is something people come here to learn."""
+    if isinstance(value, float) and value.is_integer() and abs(value) < 1e15:
+        return {"number": "%.1f" % value}
+    return cell_text(value)
+
+
 def quote_name(name):
     return '"' + name.replace('"', '""') + '"'
 
@@ -1183,7 +1242,7 @@ def browse_db(relative, table):
             "table": table,
             "columns": [column[0] for column in cursor.description],
             "schema": columns,
-            "rows": [[cell_text(cell) for cell in row] for row in rows[:MAX_ROWS]],
+            "rows": [[grid_cell(cell) for cell in row] for row in rows[:MAX_ROWS]],
             "more": len(rows) > MAX_ROWS,
         }
     except sqlite3.DatabaseError as error:
@@ -1416,7 +1475,8 @@ def format_file(relative, text):
         return {"text": format_json(text)}
     if ext == ".py":
         try:
-            done = subprocess.run([sys.executable, "-m", "black", "-q", "-"], input=text.encode("utf-8"), capture_output=True, timeout=60)
+            done = subprocess.run([sys.executable, "-m", "black", "-q", "-"], input=text.encode("utf-8"), capture_output=True, timeout=60,
+                                  cwd=HERE)   # not where the server was started: a random.py there would be imported
         except (OSError, subprocess.TimeoutExpired):
             raise ApiError("Formatting took too long.")
         errors = done.stderr.decode("utf-8", "replace")
@@ -1548,8 +1608,7 @@ def make_zip(relative):
         raise
     size = out.tell()
     out.seek(0)
-    name = re.sub(r"[^A-Za-z0-9._ -]", "_", os.path.basename(top)) or "projects"
-    return out, size, name + ".zip"
+    return out, size, (os.path.basename(top) or "projects") + ".zip"
 
 
 def is_inside(full):
@@ -1749,6 +1808,39 @@ class LimitedReader:
         return data
 
 
+def attachment(name):
+    """Content-Disposition that keeps a name such as café.py: filename* is what browsers use,
+    filename is for programs that do not know it."""
+    name = os.fsencode(name).decode("utf-8", "replace")
+    plain = re.sub(r"[^A-Za-z0-9._ -]", "_", name) or "file"
+    return "attachment; filename=\"%s\"; filename*=UTF-8''%s" % (plain, quote(name, safe=""))
+
+
+def byte_range(header, size):
+    """(first, last) of a "Range: bytes=..." header, () when no byte of it exists, None for no
+    or another kind of range (several parts at once): then the whole file is a correct answer."""
+    found = re.match(r"^\s*bytes\s*=\s*(\d*)\s*-\s*(\d*)\s*$", header or "")
+    if not found or not (found[1] or found[2]):
+        return None
+    if not found[1]:   # bytes=-500: the last 500
+        first, last = max(0, size - int(found[2])), size - 1
+        return (first, last) if int(found[2]) and size else ()
+    first, last = int(found[1]), min(int(found[2]) if found[2] else size - 1, size - 1)
+    if found[2] and int(found[2]) < first:
+        return None
+    return (first, last) if first < size else ()
+
+
+class Server(ThreadingHTTPServer):
+    daemon_threads = True
+    allow_reuse_address = True
+
+    def handle_error(self, request, client_address):
+        """A page that goes away in the middle of an answer is normal, not worth a page of log."""
+        if not isinstance(sys.exc_info()[1], (ConnectionError, TimeoutError)):
+            super().handle_error(request, client_address)
+
+
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     server_version = "PocketCodeLite"
@@ -1838,8 +1930,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         extra, tail = {}, b""
         if download:
-            name = re.sub(r'[^A-Za-z0-9._ -]', "_", os.path.basename(full)) or "file"
-            kind, extra = "application/octet-stream", {"Content-Disposition": 'attachment; filename="%s"' % name}
+            kind, extra = "application/octet-stream", {"Content-Disposition": attachment(os.path.basename(full))}
         else:
             kind = mimetypes.guess_type(full)[0] or "application/octet-stream"
             if kind.startswith("text/") or kind in ("application/javascript", "application/json"):
@@ -1848,11 +1939,23 @@ class Handler(BaseHTTPRequestHandler):
                 tail = RELOAD_SNIPPET
         # Streamed in pieces: a large download or backup never sits in memory as a whole.
         with open(full, "rb") as handle:
-            size = os.fstat(handle.fileno()).st_size
-            self.send_head(status, size + len(tail), kind, extra)
+            size = length = os.fstat(handle.fileno()).st_size
+            if not tail and status == 200:
+                # Parts of a file: a <video> or <audio> can only be moved forward this way, and a
+                # download that broke off can go on.
+                extra["Accept-Ranges"] = "bytes"
+                part = byte_range(self.headers.get("Range"), size) if self.command == "GET" else None
+                if part == ():
+                    self.send_head(416, 0, kind, {"Content-Range": "bytes */%d" % size})
+                    return
+                if part:
+                    status, length = 206, part[1] - part[0] + 1
+                    extra["Content-Range"] = "bytes %d-%d/%d" % (part[0], part[1], size)
+                    handle.seek(part[0])
+            self.send_head(status, length + len(tail), kind, extra)
             if self.command == "HEAD":
                 return
-            shutil.copyfileobj(LimitedReader(handle, size), self.wfile, 64 * 1024)
+            shutil.copyfileobj(LimitedReader(handle, length), self.wfile, 64 * 1024)
             self.wfile.write(tail)
 
     def send_problem(self, path, message, status):
@@ -1872,13 +1975,14 @@ class Handler(BaseHTTPRequestHandler):
             self.send_response(200)
             self.send_header("Content-Type", "application/zip")
             self.send_header("Content-Length", str(size))
-            self.send_header("Content-Disposition", 'attachment; filename="%s"' % name)
+            self.send_header("Content-Disposition", attachment(name))
             self.send_header("Cache-Control", "no-store")
             self.send_header("X-Content-Type-Options", "nosniff")
             for key, value in self.extra_headers:
                 self.send_header(key, value)
             self.end_headers()
-            shutil.copyfileobj(handle, self.wfile, 64 * 1024)
+            if self.command != "HEAD":
+                shutil.copyfileobj(handle, self.wfile, 64 * 1024)
         finally:
             handle.close()
 
@@ -2035,6 +2139,17 @@ class Handler(BaseHTTPRequestHandler):
             return browse_db(query.get("path", ""), query.get("table", ""))
         raise ApiError("Not found.", 404)
 
+    def change_files(self, path, data):
+        if path == "/api/new":
+            return create(str(data.get("path", "")), bool(data.get("dir")))
+        if path == "/api/copy":
+            return duplicate(str(data.get("path", "")))
+        if path == "/api/rename":
+            return rename(str(data.get("from", "")), str(data.get("to", "")))
+        if path == "/api/upload":
+            return upload(str(data.get("path", "")), str(data.get("data", "")))
+        return delete(str(data.get("path", "")))
+
     def api_post(self, path, data):
         if path == "/api/ticket":
             # A download link that works without the key for a few minutes (see check_download).
@@ -2044,14 +2159,10 @@ class Handler(BaseHTTPRequestHandler):
             return {"url": quote(address, safe="/") + "?ticket=" + make_ticket(address)}
         if path == "/api/file":
             return write_file(str(data.get("path", "")), str(data.get("text", "")), bool(data.get("crlf")), str(data.get("stamp") or ""))
-        if path == "/api/new":
-            return create(str(data.get("path", "")), bool(data.get("dir")))
-        if path == "/api/copy":
-            return duplicate(str(data.get("path", "")))
-        if path == "/api/rename":
-            return rename(str(data.get("from", "")), str(data.get("to", "")))
-        if path == "/api/delete":
-            return delete(str(data.get("path", "")))
+        if path in ("/api/new", "/api/copy", "/api/rename", "/api/delete", "/api/upload"):
+            answer = self.change_files(path, data)
+            bump_version()   # an open preview may show a picture that was just imported or renamed
+            return answer
         if path == "/api/run":
             relative = str(data.get("path", ""))
             stamp = ""
@@ -2087,8 +2198,6 @@ class Handler(BaseHTTPRequestHandler):
             return check_syntax(str(data.get("path", "")), str(data.get("text", "")))
         if path == "/api/console":
             return {"id": console(str(data.get("kind", "")), str(data.get("command", "")), str(data.get("dir", "")))}
-        if path == "/api/upload":
-            return upload(str(data.get("path", "")), str(data.get("data", "")))
         if path == "/api/complete":
             return complete(str(data.get("path", "")), str(data.get("text", "")), int(data.get("line", 1)), int(data.get("column", 0)))
         if path == "/api/lab/open":
@@ -2139,6 +2248,21 @@ class PreviewHandler(Handler):
     def do_POST(self):
         self.send_json({"error": "The preview only serves files."}, 405)
 
+    def missing_page(self, path, full):
+        """Which file is not there, and the one that was probably meant: hello.html is another
+        file than Hello.html here, unlike on Windows."""
+        folder, name = os.path.split(full)
+        try:
+            near = [n for n in sorted(os.listdir(folder)) if n.lower() == name.lower() and not private_name(n)]
+        except OSError:
+            near = []
+        shown = os.fsencode(path.lstrip("/")).decode("utf-8", "replace")
+        meant = "".join("<p>Did you mean <a href=\"%s\">%s</a>? Capital letters count.</p>" % (quote(os.fsencode(n)), html_escape(n))
+                        for n in near if n.isprintable())
+        page = ("<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'><title>Not found</title>"
+                "<body style='font:16px/1.5 sans-serif;padding:16px'><h3>There is no file %s</h3>%s<p><a href=\"/\">All files</a></p>" % (html_escape(shown), meant))
+        self.send_bytes(404, page.encode("utf-8"), "text/html; charset=utf-8")
+
     def do_GET(self):
         try:
             # Other web sites may not pull project files in as scripts, styles or images.
@@ -2169,6 +2293,9 @@ class PreviewHandler(Handler):
                     self.end_headers()
                     return
                 full = index
+            if not os.path.isfile(full):
+                self.missing_page(path, full)
+                return
             self.send_file(full, inject=True)
         except ApiError as error:
             self.send_json({"error": str(error)}, error.status)
@@ -2235,11 +2362,13 @@ def main():
     mimetypes.add_type("application/javascript", ".js")
     mimetypes.add_type("text/css", ".css")
     mimetypes.add_type("application/manifest+json", ".webmanifest")
-    ThreadingHTTPServer.daemon_threads = True
-    ThreadingHTTPServer.allow_reuse_address = True
+    for kind, ending in (("image/webp", ".webp"), ("image/avif", ".avif"), ("audio/ogg", ".ogg"), ("font/woff2", ".woff2"), ("font/woff", ".woff")):
+        mimetypes.add_type(kind, ending)   # Termux has no list of its own, and older Pythons miss these
+    # check_syntax compiles while you type: "\d" in a string must not fill the log with warnings.
+    warnings.simplefilter("ignore", SyntaxWarning)
     try:
-        server = ThreadingHTTPServer(("127.0.0.1", PORT), Handler)
-        preview = ThreadingHTTPServer(("127.0.0.1", PREVIEW_PORT), PreviewHandler)
+        server = Server(("127.0.0.1", PORT), Handler)
+        preview = Server(("127.0.0.1", PREVIEW_PORT), PreviewHandler)
     except OSError as error:
         print("PocketCode Lite cannot start: port %d or %d is in use (%s)." % (PORT, PREVIEW_PORT, error), flush=True)
         print("Run 'pocketcode stop' first, or choose another port with --port.", flush=True)

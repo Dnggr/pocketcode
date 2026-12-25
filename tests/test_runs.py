@@ -51,6 +51,53 @@ class Runs(unittest.TestCase):
         proc.kill()
         self.assertTrue(self.wait_done(proc, 5))
 
+    @unittest.skipUnless(shutil.which("gcc") or shutil.which("clang"), "needs a C compiler")
+    def test_a_crash_is_explained(self):
+        self.server.IDLE_SECONDS = 60
+        for name, line, word in (("seg.c", "int *p = 0; *p = 1;", "segmentation fault"), ("div.c", "volatile int z = 0; printf(\"%d\", 1 / z);", "divided a whole number by zero"),
+                                 ("abort.c", "abort();", "abort")):
+            full = os.path.join(self.server.ROOT, name)
+            with open(full, "w") as handle:
+                handle.write("#include <stdio.h>\n#include <stdlib.h>\nint main(void) { %s return 0; }\n" % line)
+            proc = self.server.get_proc(self.server.start_proc(self.server.runner_for(full), self.server.ROOT, name, terminal=True))
+            self.assertTrue(self.wait_done(proc, 20))
+            self.assertIn(word, proc.read(0, 0)["crash"])
+        result = self.server.run_lab_test(self.server.lab_command(full), self.server.ROOT, {"stdin": "", "args": [], "stdout": ""})
+        self.assertFalse(result["pass"])
+        self.assertIn("The program crashed. It stopped itself", result["note"])
+
+    def test_stopped_is_not_a_crash(self):
+        self.server.IDLE_SECONDS = 60
+        proc = self.server.get_proc(self.server.start_proc(["bash", "-c", "trap '' TERM; echo ready; while :; do sleep 0.1; done"], self.top, "deaf"))
+        text, end = "", time.time() + 5
+        while "ready" not in text and time.time() < end:   # it ignores SIGTERM from here on
+            text = proc.read(0, 0.5)["text"]
+        proc.kill()
+        self.assertTrue(self.wait_done(proc, 6))
+        self.assertEqual((proc.code, proc.read(0, 0)["crash"]), (-9, ""))
+
+    def test_stop_ends_what_the_program_started(self):
+        self.server.IDLE_SECONDS = 60
+        script = "bash -c \"trap '' TERM; echo child \\$\\$; while :; do sleep 0.1; done\" & wait"
+        proc = self.server.get_proc(self.server.start_proc(["bash", "-c", script], self.top, "parent"))
+        text, end = "", time.time() + 5
+        while "child" not in text and time.time() < end:
+            text = proc.read(0, 0.5)["text"]
+        child = int(text.split()[1])
+        proc.kill()
+        self.assertTrue(self.wait_done(proc, 5))
+        end = time.time() + 5
+        while time.time() < end:
+            try:
+                with open("/proc/%d/stat" % child) as handle:
+                    if handle.read().rsplit(")", 1)[1].split()[0] == "Z":
+                        return   # ended; only waits for the system to clear it away
+            except OSError:
+                return
+            time.sleep(0.1)
+        os.kill(child, 9)
+        self.fail("what the program started kept running after Stop")
+
     def test_wake_lock_only_while_running(self):
         self.server.IDLE_SECONDS = 60
         bin_dir = os.path.join(self.top, "bin")

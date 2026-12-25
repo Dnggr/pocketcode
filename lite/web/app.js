@@ -57,7 +57,10 @@
   // Downloads go through a short-lived link: inside the app they open in the phone's browser,
   // which does not have the editor's key.
   function download(address) {
-    post("/api/ticket", { path: address }).then(function (answer) { location.href = answer.url; }).catch(fail);
+    saveOthers(null).then(function (all) {   // what was typed a moment ago belongs in it
+      if (all.indexOf(false) >= 0) { throw new Error("Not downloaded: your last changes could not be saved yet."); }
+      return post("/api/ticket", { path: address });
+    }).then(function (answer) { location.href = answer.url; }).catch(fail);
   }
   var get = function (path) { return api("GET", path); };
   var post = function (path, body) { return api("POST", path, body || {}); };
@@ -147,7 +150,9 @@
   // output of a program that finished while Android had closed the page is not lost.
   var lastRun = saved.run || null;
 
+  var restoring = false;   // while the last files are opening, "tabs" is not the whole list yet
   function remember() {
+    if (restoring) { return; }
     try {
       localStorage.setItem(STORE, JSON.stringify({
         tabs: tabs.map(function (t) { return t.path; }),
@@ -214,6 +219,7 @@
       "Ctrl-S": function () { saveNow(active); },
       "Cmd-S": function () { saveNow(active); },
       "Ctrl-Enter": function () { run(); },
+      "Cmd-Enter": function () { run(); },
       "Ctrl-/": "toggleComment",
       "Cmd-/": "toggleComment",
       "Ctrl-Space": function () { showHints(true); }
@@ -296,15 +302,21 @@
 
   // ------------------------------------------------------------------ tabs
 
+  // Two open files with one name (every lab has a main.py) show their folder too.
+  function tabLabel(tab) {
+    var name = baseName(tab.path), folder = baseName(parentOf(tab.path));
+    var twice = tabs.some(function (other) { return other !== tab && baseName(other.path) === name; });
+    return twice && folder ? folder + "/" + name : name;
+  }
   function renderTabs() {
     var bar = $("tabs");
     bar.textContent = "";
     tabs.forEach(function (tab) {
       var node = el("div", "tab" + (tab === active ? " on" : "") + (tab.doc.getValue() !== tab.saved ? " dirty" : ""));
-      var name = el("button", "tab-name", baseName(tab.path));
+      var label = tabLabel(tab), name = el("button", "tab-name", label);
       var close = el("button", "x", "✕");
       if (tab === active) { name.setAttribute("aria-current", "true"); }
-      close.setAttribute("aria-label", "Close " + baseName(tab.path));
+      close.setAttribute("aria-label", "Close " + label);
       node.appendChild(el("span", "dot"));
       node.appendChild(name);
       node.appendChild(close);
@@ -360,17 +372,21 @@
     }).catch(function (error) { showLanguage(); fail(error); });
   });
 
+  // The keys, the language and the indentation that go with this kind of file.
+  function showKind(path) {
+    var unit = indentFor(path);
+    fillKeys(KEY_KIND[extOf(path)] || "py");
+    showLanguage();
+    cm.setOption("indentUnit", unit);
+    cm.setOption("tabSize", unit);
+  }
   function activate(tab) {
     showProblem(null);   // while the old document is still in the editor
     active = tab;
     cm.swapDoc(tab.doc);
     var mode = MODES[extOf(tab.path)] || null;
     if (typeof mode !== "string" || cm.getOption("mode") !== mode) { cm.setOption("mode", mode); }   // a renamed file may need another
-    fillKeys(KEY_KIND[extOf(tab.path)] || "py");
-    showLanguage();
-    var unit = indentFor(tab.path);
-    cm.setOption("indentUnit", unit);
-    cm.setOption("tabSize", unit);
+    showKind(tab.path);
     renderTabs();
     remember();
     showProblem(null);
@@ -579,7 +595,7 @@
   // Save when the app goes to the background: Android may kill the page without warning.
   document.addEventListener("visibilitychange", function () {
     if (document.hidden) { tabs.forEach(function (tab) { saveNow(tab, true); }); }
-    else { refreshTabs(); }   // another tab or app may have changed the files meanwhile
+    else { if (running) { keepAwake(true); } refreshTabs(); }   // another tab or app may have changed the files meanwhile
   });
 
   // ------------------------------------------------------------------ completion
@@ -833,7 +849,10 @@
     try {
       if (on && !wakeLock && navigator.wakeLock) {
         navigator.wakeLock.request("screen").then(function (lock) {
-          if (running) { wakeLock = lock; } else { lock.release(); }
+          if (!running || wakeLock) { lock.release(); return; }
+          wakeLock = lock;
+          // The browser lets go of it whenever the page is hidden: see visibilitychange.
+          lock.addEventListener("release", function () { if (wakeLock === lock) { wakeLock = null; } });
         }, function () { /* refused: nothing to do */ });
       } else if (!on && wakeLock) {
         wakeLock.release();
@@ -869,10 +888,14 @@
           linkifyOutput();
           offerMissingModule();
           explainShadowedModule();
+          if (part.crash) {
+            $("out-body").appendChild(el("div", "note", "The program crashed. " + part.crash));
+            $("out-body").scrollTop = $("out-body").scrollHeight;
+          }
           refreshTabs();
           var ok = part.code === 0;
           if (part.seconds >= 10 && navigator.vibrate) { try { navigator.vibrate(ok ? 60 : [60, 80, 60]); } catch (error) { /* not allowed */ } }
-          setStatus(ok ? "finished in " + part.seconds + " s" : (part.code < 0 ? "stopped" : "exit code " + part.code) + " · " + part.seconds + " s", ok ? "ok" : "bad");
+          setStatus(ok ? "finished in " + part.seconds + " s" : (part.crash ? "crashed" : part.code < 0 ? "stopped" : "exit code " + part.code) + " · " + part.seconds + " s", ok ? "ok" : "bad");
           if (whenDone) { whenDone(part.code); }
         } else if (part.text.length > 50000) {
           setTimeout(poll, 300);   // a flood of output: leave the page time to react to Stop
@@ -989,7 +1012,8 @@
     rows.forEach(function (row) {
       var tr = el("tr");
       row.forEach(function (cell) {
-        tr.appendChild(cell === null ? el("td", "null", "NULL") : el("td", typeof cell === "number" ? "num" : "", String(cell)));
+        var real = cell && typeof cell === "object";   // 2.0: sent as text, or it would show as 2
+        tr.appendChild(cell === null ? el("td", "null", "NULL") : el("td", real || typeof cell === "number" ? "num" : "", String(real ? cell.number : cell)));
       });
       table.appendChild(tr);
     });
@@ -1289,14 +1313,20 @@
       });
     });
     if (active) {   // its ending, and so its language, may be another one now
-      showLanguage();
-      fillKeys(KEY_KIND[extOf(active.path)] || "py");
+      showKind(active.path);
       scheduleCheck(active);
     }
     renderTabs();
     remember();
   }
   function forget(path) {
+    // A new file of the same name starts fresh.
+    [places, runArgs].forEach(function (kept) {
+      Object.keys(kept).forEach(function (name) {
+        if (name === path || name.lastIndexOf(path + "/", 0) === 0) { delete kept[name]; }
+      });
+    });
+    remember();
     tabs.filter(function (tab) { return tab.path === path || tab.path.lastIndexOf(path + "/", 0) === 0; }).forEach(function (tab) {
       clearTimeout(tab.timer);
       tab.saved = tab.doc.getValue();   // nothing left to save
@@ -1364,8 +1394,10 @@
     }
     if (!entry.dir && /\.(html?|svg|png|jpe?g|gif|pdf|txt|json|csv)$/i.test(entry.name)) {
       items.unshift(["Open in browser", function () {
-        var address = previewAddress(path);
-        if (window.PocketCodeClipboard || !window.open(address, "_blank")) { location.href = address; }
+        saveOthers(null).then(function () {
+          var address = previewAddress(path);
+          if (window.PocketCodeClipboard || !window.open(address, "_blank")) { location.href = address; }
+        });
       }]);
     }
     showMenu(items, event.currentTarget);
@@ -1379,7 +1411,7 @@
   $("empty-new").addEventListener("click", function () { newItem(false); });
   $("import-file").addEventListener("click", function () { $("import-input").click(); });
   $("import-input").addEventListener("change", function () {
-    var files = Array.prototype.slice.call(this.files || []), target = dir, chain = Promise.resolve(), done = 0;
+    var files = Array.prototype.slice.call(this.files || []), target = dir, chain = Promise.resolve(), done = 0, failed = [];
     this.value = "";
     files.forEach(function (file) {
       chain = chain.then(function () {
@@ -1390,10 +1422,12 @@
           reader.onerror = function () { reject(new Error("Could not read " + file.name)); };
           reader.readAsDataURL(file);
         }).then(function (data) { return post("/api/upload", { path: join(target, file.name), data: data }); }).then(function () { done++; });
-      });
+      }).catch(function (error) { failed.push(error.message); });   // the others still go on
     });
-    chain.catch(fail).then(function () {
-      if (done) { toast(done + (done === 1 ? " file imported" : " files imported")); }
+    chain.then(function () {
+      var text = done + (done === 1 ? " file imported" : " files imported");
+      if (failed.length) { toast((done ? text + ". " : "") + "Not imported: " + failed.join(" "), true); }
+      else if (done) { toast(text); }
       loadDir(dir);
     });
   });
@@ -1533,11 +1567,15 @@
   function replaceEvery() {
     var needle = $("find-text").value, found = matches(needle, 1e7), value = $("replace-text").value;
     if (!found.length) { return; }
+    // One change for all of them: one each took 12 seconds for 20,000.
+    var text = cm.getValue(), at = found[0], end = found[found.length - 1] + needle.length, parts = [];
+    found.forEach(function (index) { parts.push(text.slice(at, index), value); at = index + needle.length; });
+    var cursor = cm.getCursor(), scroll = cm.getScrollInfo();
     cm.operation(function () {
-      for (var i = found.length - 1; i >= 0; i--) {
-        cm.replaceRange(value, cm.posFromIndex(found[i]), cm.posFromIndex(found[i] + needle.length));
-      }
+      cm.replaceRange(parts.join(""), cm.posFromIndex(found[0]), cm.posFromIndex(end));
+      cm.setCursor(cursor);
     });
+    cm.scrollTo(scroll.left, scroll.top);
     $("find-count").textContent = String(matches(needle).length);
     toast(found.length + (found.length === 1 ? " replacement" : " replacements"));
   }
@@ -1800,6 +1838,12 @@
   window.pocketcodeBack = goBack;
   document.addEventListener("keydown", function (event) {
     if (event.key === "Escape" && goBack()) { event.preventDefault(); }
+    // The browser's own search sees only the lines that are on screen.
+    if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === "f" && active
+      && $("dialog").hidden && $("table-dialog").hidden && $("packages").hidden && $("settings").hidden && $("drawer").hidden) {
+      event.preventDefault();
+      openFind();
+    }
   });
   $("table-add").addEventListener("click", function () { addColumnRow().focus(); tableSql(); });
   $("table-cancel").addEventListener("click", closeTableForm);
@@ -1921,6 +1965,9 @@
     });
     return box;
   }
+  function appVersion() {   // apps before 0.2.0 cannot tell
+    try { return window.PocketCodeApp && window.PocketCodeApp.version ? " \u00b7 App: " + window.PocketCodeApp.version() : ""; } catch (error) { return ""; }
+  }
   function showHelp() {
     if (running || starting) { toast("Stop the running program first."); return; }
     clearOutput();
@@ -1931,7 +1978,7 @@
     body.appendChild(helpSection("Update PocketCode", true, [
       "Type this in " + where + ". It downloads the newest PocketCode, lists what is new and restarts the editor. Reload this page afterwards.",
       helpCommand("pocketcode update"),
-      "Version: " + (info.version || "unknown")
+      "Version: " + (info.version || "unknown") + appVersion()
     ]));
     body.appendChild(helpSection("Start, stop, restart", false, [
       info.termux ? "The PocketCode app starts the editor for you. If the page does not load, type these in Termux." : "Type these in a terminal.",
@@ -2358,15 +2405,18 @@
       ? "Any package on pypi.org can be installed by name. On a phone, big compiled ones (numpy, pandas...) are installed from Termux's own packages when it has them."
       : "Any package on pypi.org can be installed by name.";
     dir = saved.dir || "";
+    restoring = true;
     var paths = saved.tabs || [];
     var chain = Promise.resolve();
     paths.forEach(function (path) { chain = chain.then(function () { return openFile(path, true); }); });
     return chain.then(function () {
+      restoring = false;
       var wanted = tabs.filter(function (t) { return t.path === saved.active; })[0];
       if (wanted) { activate(wanted); }
       if (!tabs.length) { return openFile("hello.py", true); }
     }).then(function () { if (!saved.welcomed) { showWelcome(); remember(); } });
   }).catch(fail).then(function () {
+    restoring = false;
     renderTabs();
     showLanguage();
     fit();

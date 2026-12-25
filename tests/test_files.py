@@ -118,6 +118,58 @@ class Sql(Base):
             self.server.run_sql(full, "select 1;")
 
 
+class SqlScripts(Base):
+    def run_sql(self, text, name="s.sql"):
+        return self.server.run_sql(self.put(name, text), text)["results"]
+
+    def test_dot_command_after_a_comment(self):
+        """The statement after it was swallowed with it, in a run and in a lab's Check."""
+        text = "-- show the tables\n/* all\nof them */\n.tables\nSELECT 1;\nSELECT 2;\n"
+        self.assertEqual(self.server.split_sql(text), [".tables", "SELECT 1;", "SELECT 2;"])
+        results = self.run_sql(text)
+        self.assertIn("Dot commands", results[0]["error"])
+        self.assertEqual([r["rows"] for r in results[1:]], [[[1]], [[2]]])
+        lab = self.server.sql_lab_test("-- mine\n.headers on\nCREATE TABLE t (a);\nINSERT INTO t VALUES (7);\n",
+                                       {"query": "SELECT a FROM t", "rows": [[7]]})
+        self.assertTrue(lab["pass"], lab)
+        # A dot at the start of a line inside a statement, a string or a comment is not a command.
+        for text in ("SELECT 1\n.5;", "SELECT 'a\n.b';", "/* x\n.y */ SELECT 1;", "SELECT 1 -- c\n.0;"):
+            self.assertEqual(self.server.split_sql(text), [text])
+
+    def test_triggers_cases_comments_and_strings(self):
+        trigger = ("CREATE TRIGGER tr AFTER INSERT ON a BEGIN\n  -- a note; with a semicolon\n"
+                   "  INSERT INTO log VALUES (CASE WHEN new.x > 1 THEN 'big; END;' ELSE 'small' END);\n"
+                   "  UPDATE a SET x = CASE x WHEN 1 THEN 2 ELSE x END;\nEND;")
+        results = self.run_sql("CREATE TABLE a (x); CREATE TABLE log (m);\n%s INSERT INTO a VALUES (5); SELECT m FROM log; -- end; really\nSELECT ';--' /* ; */;" % trigger)
+        self.assertEqual([r for r in results if "error" in r], [])
+        self.assertEqual([r["rows"] for r in results if "rows" in r], [[["big; END;"]], [[";--"]]])
+
+    def test_begin_without_commit_is_said(self):
+        self.run_sql("CREATE TABLE t (x);")
+        results = self.run_sql("BEGIN; INSERT INTO t VALUES (1);")
+        self.assertIn("Nothing after BEGIN was saved", results[-1]["error"])
+        self.assertEqual(self.run_sql("SELECT count(*) FROM t;")[0]["rows"], [[0]])
+        for text, count in (("BEGIN; INSERT INTO t VALUES (1); COMMIT;", 1), ("BEGIN; INSERT INTO t VALUES (2); ROLLBACK;", 1)):
+            self.assertEqual([r for r in self.run_sql(text) if "error" in r], [])
+            self.assertEqual(self.run_sql("SELECT count(*) FROM t;")[0]["rows"], [[count]])
+
+    def test_drop_after_a_long_result(self):
+        results = self.run_sql("CREATE TABLE big (x);\nWITH RECURSIVE c(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM c WHERE n < 900) INSERT INTO big SELECT n FROM c;\n"
+                               "SELECT * FROM big;\nDROP TABLE big;\nSELECT 'after';")
+        self.assertEqual([r for r in results if "error" in r], [])
+        self.assertTrue(results[2]["more"])
+        self.assertEqual(results[-1]["rows"], [["after"]])
+
+    def test_real_numbers_stay_real(self):
+        cells = self.run_sql("SELECT 4 / 2, 4 / 2.0, 1.5, 1e20, '2.0';")[0]["rows"][0]
+        self.assertEqual(cells, [2, {"number": "2.0"}, 1.5, 1e20, "2.0"])
+        # Labs compare plain values: 2.0 there equals 2, as before.
+        self.assertTrue(self.server.sql_lab_test("CREATE TABLE t (a);", {"query": "SELECT 4 / 2.0", "rows": [[2]]})["pass"])
+
+    def test_half_an_emoji_in_a_selection(self):
+        self.assertEqual(self.server.run_sql(self.put("e.sql", ""), "SELECT '\ud83d';")["results"][0]["rows"], [["?"]])
+
+
 class Compiled(Base):
     def test_a_changed_included_file_compiles_again(self):
         full = self.put("main.c", '#include <stdio.h>\n#include "util.c"\n#  include "lib/a.h"\nint main(void) { return 0; }\n')

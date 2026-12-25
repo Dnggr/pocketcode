@@ -421,6 +421,63 @@ class Files(SecurityTest):
         status, raw, headers = self.s.request("HEAD", "/download/big.bin")
         self.assertEqual((status, raw, headers["Content-Length"]), (200, b"", str(len(data))))
 
+    def test_parts_of_a_file(self):
+        """A <video> or <audio> can be moved forward, and a broken-off download goes on."""
+        data = bytes(range(256)) * 40
+        with open(os.path.join(self.s.root, "clip.mp4"), "wb") as handle:
+            handle.write(data)
+
+        def part(value, path="/clip.mp4", port=self.s.preview_port):
+            headers = {"Range": value} if port == self.s.preview_port else self.s.headers(Range=value)
+            return self.s.request("GET", path, headers=headers, port=port)
+
+        size = len(data)
+        for value, first, last in (("bytes=0-", 0, size - 1), ("bytes=100-199", 100, 199), ("bytes=%d-" % (size - 5), size - 5, size - 1),
+                                   ("bytes=-7", size - 7, size - 1), ("bytes=10-999999", 10, size - 1)):
+            status, raw, headers = part(value)
+            self.assertEqual((status, headers["Content-Range"], len(raw)), (206, "bytes %d-%d/%d" % (first, last, size), int(headers["Content-Length"])), value)
+            self.assertEqual(raw, data[first:last + 1], value)
+        status, raw, headers = part("bytes=%d-" % size)
+        self.assertEqual((status, headers["Content-Range"]), (416, "bytes */%d" % size))
+        for value in ("bytes=0-1,5-6", "lines=1-2", "bytes=9-3", "bytes=-", "bytes=a-b"):   # the whole file is right then
+            status, raw, _ = part(value)
+            self.assertEqual((status, raw), (200, data), value)
+        self.assertEqual(part("bytes=5-6", "/download/clip.mp4", self.s.port)[:2], (206, data[5:7]))
+        self.write("p.html", "<h1>x</h1>")
+        self.assertEqual(part("bytes=0-3", "/p.html")[0], 200)   # its reload script makes it another file
+        self.assertEqual(self.s.request("HEAD", "/clip.mp4", headers={}, port=self.s.preview_port)[2]["Accept-Ranges"], "bytes")
+
+    def test_downloads_keep_their_name(self):
+        name = "café \u65e5\u672c 'x'.txt"
+        self.write("d\u00e9/" + name, "x")
+        from urllib.parse import quote
+        _, _, headers = self.s.request("GET", "/download/" + quote("d\u00e9/" + name))
+        self.assertEqual(headers["Content-Disposition"], "attachment; filename=\"caf_ __ _x_.txt\"; filename*=UTF-8''" + quote(name, safe=""))
+        status, raw, headers = self.s.request("HEAD", "/zip/" + quote("d\u00e9"))
+        self.assertEqual((status, raw), (200, b""))
+        self.assertIn("filename*=UTF-8''d%C3%A9.zip", headers["Content-Disposition"])
+
+    def test_missing_preview_page_says_what_was_meant(self):
+        self.write("site/About.html", "x")
+        status, raw, headers = self.s.request("GET", "/site/about.html", headers={}, port=self.s.preview_port)
+        self.assertEqual(status, 404)
+        self.assertIn("text/html", headers["Content-Type"])
+        self.assertIn(b'<a href="About.html">About.html</a>', raw)
+        status, raw, _ = self.s.request("GET", "/site/%3Cscript%3Ex", headers={}, port=self.s.preview_port)
+        self.assertEqual(status, 404)
+        self.assertNotIn(b"<script>", raw)
+        self.write("site/.Env", "secret")
+        status, raw, _ = self.s.request("GET", "/site/.env", headers={}, port=self.s.preview_port)
+        self.assertEqual(status, 404)
+        self.assertNotIn(b".Env", raw)
+
+    def test_import_reloads_an_open_preview(self):
+        def version():
+            return json.loads(self.s.request("GET", "/__pocketcode/version", headers={}, port=self.s.preview_port)[1])["version"]
+        before = version()
+        self.assertEqual(self.s.api("POST", "/api/upload", {"path": "pic.png", "data": "eA=="})[0], 200)
+        self.assertGreater(version(), before)
+
     def test_preview_html_gets_reload_script(self):
         self.write("page/index.html", "<h1>Hi</h1>")
         status, raw, headers = self.s.request("GET", "/page/index.html", headers={}, port=self.s.preview_port)

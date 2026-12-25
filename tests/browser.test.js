@@ -542,6 +542,175 @@ test("quotes: curly quotes from a phone keyboard or pasted text", async (h) => {
   await h.page.waitForFunction(() => document.querySelector("#problem").hidden);
 });
 
+// ---------------------------------------------------------------- results, imports, keys
+test("sql: 2.0 stays 2.0, in a result and in the database browser", async (h) => {
+  write(h, "n.sql", "DROP TABLE IF EXISTS t;\nCREATE TABLE t (a REAL, b INTEGER);\nINSERT INTO t VALUES (3, 3);\nSELECT 4 / 2, 4 / 2.0, a, b FROM t;\n");
+  await openTabs(h, ["n.sql"]);
+  await h.page.tap("#btn-run");
+  await h.page.waitForSelector("table.grid td");
+  assert.deepStrictEqual(await h.page.locator("table.grid td").allTextContents(), ["2", "2.0", "3.0", "3"]);
+  assert.deepStrictEqual(await h.page.locator("table.grid td.num").count(), 4);
+});
+
+test("run: a crash in C says what happened", async (h) => {
+  write(h, "c.c", "#include <stdio.h>\nint main(void) { int *p = 0; printf(\"before\\n\"); *p = 1; return 0; }\n");
+  await openTabs(h, ["c.c"]);
+  await h.page.tap("#btn-run");
+  await h.page.waitForFunction(() => document.querySelector("#out-status").textContent.includes("crashed"), null, { timeout: 20000 });
+  assert.ok((await outputText(h)).includes("segmentation fault"), await outputText(h));
+});
+
+test("import: a file that is too large does not stop the others", async (h) => {
+  await load(h);
+  await h.page.tap("#btn-files");
+  await h.page.setInputFiles("#import-input", [
+    { name: "one.txt", mimeType: "text/plain", buffer: Buffer.from("1") },
+    { name: "huge.bin", mimeType: "application/octet-stream", buffer: Buffer.alloc(8 * 1024 * 1024 + 1) },
+    { name: "two.txt", mimeType: "text/plain", buffer: Buffer.from("2") }
+  ]);
+  await h.page.waitForFunction(() => /imported/i.test(document.querySelector("#toast").textContent));
+  const text = await h.page.textContent("#toast");
+  assert.ok(text.includes("2 files imported") && text.includes("huge.bin is too large"), text);
+  assert.strictEqual(read(h, "two.txt"), "2");
+});
+
+test("tabs: all come back when the page was closed while they were opening", async (h) => {
+  const files = ["a.py", "b.py", "c.py"];
+  files.forEach((name) => write(h, name, "x = 1\n"));
+  await openTabs(h, files, "c.py");
+  await h.page.route("**/api/file?path=b.py", () => {});   // never answers
+  await h.page.reload();
+  await h.page.waitForSelector(".tab");
+  await h.page.waitForTimeout(700);
+  await h.page.unroute("**/api/file?path=b.py");
+  await h.page.reload();
+  await h.page.waitForFunction(() => document.querySelectorAll(".tab").length === 3);
+  assert.strictEqual(await h.page.textContent(".tab.on .tab-name"), "c.py");
+});
+
+test("tabs: two files with one name show their folders", async (h) => {
+  for (const folder of ["one", "two"]) { fs.mkdirSync(path.join(h.root, folder)); write(h, folder + "/main.py", "x = 1\n"); }
+  write(h, "other.py", "x = 1\n");
+  await openTabs(h, ["one/main.py", "two/main.py", "other.py"]);
+  assert.deepStrictEqual(await h.page.locator(".tab-name").allTextContents(), ["one/main.py", "two/main.py", "other.py"]);
+  await h.page.getByRole("button", { name: "Close two/main.py" }).tap();
+  await h.page.waitForFunction(() => document.querySelectorAll(".tab").length === 2);
+  assert.deepStrictEqual(await h.page.locator(".tab-name").allTextContents(), ["main.py", "other.py"]);
+});
+
+test("files: a new file does not get the arguments of a deleted one", async (h) => {
+  write(h, "a.py", "x = 1\n");
+  await openTabs(h, ["a.py"]);
+  await h.page.evaluate(() => {
+    const s = JSON.parse(localStorage.getItem("pocketcode-lite"));
+    s.args = { "a.py": "old", "ab.py": "keep" };
+    s.places = { "a.py": { line: 0, ch: 3, top: 0 } };
+    localStorage.setItem("pocketcode-lite", JSON.stringify(s));
+  });
+  await load(h);
+  await h.page.waitForSelector(".tab");
+  await h.page.tap("#btn-files");
+  await h.page.getByRole("button", { name: "More for a.py" }).tap();
+  await h.page.locator("#menu button", { hasText: "Delete" }).tap();
+  await h.page.tap("#dialog-ok");
+  await h.page.waitForSelector("#empty:not([hidden])");
+  await h.page.waitForTimeout(700);
+  const kept = await h.page.evaluate(() => JSON.parse(localStorage.getItem("pocketcode-lite")));
+  assert.deepStrictEqual(kept.args, { "ab.py": "keep" });
+  assert.deepStrictEqual(kept.places, {});
+});
+
+test("files: renaming the open file changes its indentation", async (h) => {
+  write(h, "a.js", "x = 1;\n");
+  await openTabs(h, ["a.js"]);
+  const unit = () => h.page.evaluate(() => document.querySelector(".CodeMirror").CodeMirror.getOption("indentUnit"));
+  assert.strictEqual(await unit(), 2);
+  await h.page.tap("#btn-files");
+  await h.page.getByRole("button", { name: "More for a.js" }).tap();
+  await h.page.locator("#menu button", { hasText: "Rename" }).tap();
+  await h.page.fill("#dialog-input", "a.py");
+  await h.page.tap("#dialog-ok");
+  await h.page.waitForFunction(() => document.querySelector("#lang").value === "py");
+  assert.strictEqual(await unit(), 4);
+});
+
+test("download: has what was typed a moment ago", async (h) => {
+  write(h, "a.py", "old = 1\n");
+  await openTabs(h, ["a.py"]);
+  await h.page.tap("#btn-files");
+  await h.page.getByRole("button", { name: "More for a.py" }).tap();
+  const [file] = await Promise.all([
+    h.page.waitForEvent("download", { timeout: 15000 }),
+    h.page.evaluate(() => {
+      document.querySelector(".CodeMirror").CodeMirror.setValue("new = 1\n");
+      Array.from(document.querySelectorAll("#menu button")).find((b) => b.textContent.includes("Download")).click();
+    })
+  ]);
+  assert.strictEqual(fs.readFileSync(await file.path(), "utf8"), "new = 1\n");
+});
+
+test("find: Ctrl-F opens it, and Replace all is one quick change", async (h) => {
+  write(h, "a.txt", "Cat cat\n".repeat(20000));
+  await openTabs(h, ["a.txt"]);
+  await h.page.evaluate(() => { const c = document.querySelector(".CodeMirror").CodeMirror; c.focus(); c.setCursor(3, 2); });
+  await h.page.keyboard.press("Control+f");
+  assert.ok(await h.page.isVisible("#find"));
+  await h.page.fill("#find-text", "cat");
+  await h.page.fill("#replace-text", "$& dog");
+  const ms = await h.page.evaluate(() => { const t = performance.now(); document.querySelector("#replace-all").click(); return performance.now() - t; });
+  assert.ok(ms < 5000, "Replace all took " + Math.round(ms) + " ms");
+  assert.strictEqual(await code(h), "$& dog $& dog\n".repeat(20000));
+  assert.deepStrictEqual(await h.page.evaluate(() => { const c = document.querySelector(".CodeMirror").CodeMirror, at = c.getCursor(); c.undo(); return [at.line, at.ch]; }), [3, 2]);
+  assert.strictEqual(await code(h), "Cat cat\n".repeat(20000));
+});
+
+test("run: the screen stays on again after the page was away", async (h) => {
+  await h.page.addInitScript(() => {
+    window.locks = [];
+    Object.defineProperty(navigator, "wakeLock", { value: { request: async () => {
+      const lock = new EventTarget();
+      lock.release = async () => { lock.released = true; lock.dispatchEvent(new Event("release")); };
+      window.locks.push(lock);
+      return lock;
+    } } });
+  });
+  write(h, "s.py", "import time\ntime.sleep(30)\n");
+  await openTabs(h, ["s.py"]);
+  await h.page.tap("#btn-run");
+  await h.page.waitForFunction(() => window.locks.length === 1);
+  await h.page.evaluate(() => { window.locks[0].release(); document.dispatchEvent(new Event("visibilitychange")); });
+  await h.page.waitForFunction(() => window.locks.length === 2);
+  await h.page.waitForTimeout(200);
+  await h.page.tap("#out-stop");
+  await h.page.waitForFunction(() => window.locks.every((lock) => lock.released));
+});
+
+test("help: shows the app's version", async (h) => {
+  await h.page.addInitScript(() => { window.PocketCodeApp = { version: () => "9.8.7" }; });
+  await load(h);
+  await h.page.tap("#btn-settings");
+  await h.page.locator("#tool-list .tool", { hasText: "Help" }).tap();
+  assert.ok((await outputText(h)).includes("App: 9.8.7"), await outputText(h));
+});
+
+test("light theme: accent, dim and warning text have enough contrast", async (h) => {
+  await load(h);
+  const low = await h.page.evaluate(() => {
+    document.documentElement.classList.add("light");
+    const style = getComputedStyle(document.documentElement);
+    const value = (name) => style.getPropertyValue(name).trim();
+    const light = (hex) => {
+      const c = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255).map((x) => (x <= 0.04045 ? x / 12.92 : Math.pow((x + 0.055) / 1.055, 2.4)));
+      return 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+    };
+    const ratio = (a, b) => { const l = [light(a), light(b)].sort((x, y) => y - x); return (l[0] + 0.05) / (l[1] + 0.05); };
+    const pairs = [["--accent-ink", "--accent"]];
+    for (const ink of ["--accent", "--dim", "--warn", "--danger", "--text"]) { for (const paper of ["--bg", "--panel", "--raised"]) { pairs.push([ink, paper]); } }
+    return pairs.map((p) => p.join(" on ") + ": " + ratio(value(p[0]), value(p[1])).toFixed(2)).filter((line) => !(Number(line.split(": ")[1]) >= 4.5));
+  });
+  assert.deepStrictEqual(low, []);
+});
+
 // ---------------------------------------------------------------- runner
 (async () => {
   const filter = process.argv[2] || "";
