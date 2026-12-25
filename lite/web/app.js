@@ -39,7 +39,7 @@
       });
     }, function () {
       keepBytes -= kept;
-      var error = new Error("PocketCode is not answering. In Termux run: pocketcode start");
+      var error = new Error("PocketCode is not answering. " + (window.PocketCodeApp ? "Close this app and open it again, or in" : "In") + " Termux run: pocketcode start");
       error.offline = true;
       throw error;
     });
@@ -50,6 +50,7 @@
   function signInAgain() {
     if (signingIn) { return; }
     signingIn = true;
+    (tabs || []).forEach(keepDraft);
     try { localStorage.removeItem(KEY_STORE); } catch (error) { /* ignore */ }
     location.replace("/signin" + location.hash);
   }
@@ -86,9 +87,10 @@
   }
 
   // ask(title, initial) -> text or null.  confirmBox(title) -> true/false.
-  var dialogDone = null;
-  function openDialog(title, initial, withInput, okLabel, choices) {
+  var dialogDone = null, dialogBefore = null;
+  function openDialog(title, initial, withInput, okLabel, choices, cancelLabel) {
     return new Promise(function (resolve) {
+      if (!dialogDone) { dialogBefore = document.activeElement; }
       $("dialog-title").textContent = title;
       var select = $("dialog-select");
       select.hidden = !choices;
@@ -103,6 +105,7 @@
       $("dialog-input").hidden = !withInput;
       $("dialog-input").value = initial || "";
       $("dialog-ok").textContent = okLabel || "OK";
+      $("dialog-cancel").textContent = cancelLabel || "Cancel";
       $("dialog").hidden = false;
       if (dialogDone) { dialogDone(undefined); }   // a second question replaces the first: neither OK nor Cancel
       dialogDone = resolve;
@@ -110,10 +113,14 @@
         $("dialog-input").focus();
         var dot = (initial || "").lastIndexOf(".");
         try { $("dialog-input").setSelectionRange(0, dot > 0 ? dot : (initial || "").length); } catch (e) { /* ignore */ }
+      } else {
+        $("dialog-box").focus();   // or typing would still go into the file behind the question
       }
     });
   }
   function closeDialog(value) {
+    if ($("dialog-input").hidden && dialogBefore && dialogBefore.focus) { dialogBefore.focus(); }
+    dialogBefore = null;
     $("dialog").hidden = true;
     var done = dialogDone;
     dialogDone = null;
@@ -136,6 +143,10 @@
   var saved = {};
   try { saved = JSON.parse(localStorage.getItem(STORE) || "{}") || {}; } catch (e) { saved = {}; }
 
+  // The run on screen (its id and folder), until its end was shown: kept across a reload, so the
+  // output of a program that finished while Android had closed the page is not lost.
+  var lastRun = saved.run || null;
+
   function remember() {
     try {
       localStorage.setItem(STORE, JSON.stringify({
@@ -149,6 +160,7 @@
         args: runArgs,
         command: lastCommand,
         hints: hintsShown,
+        run: lastRun,
         places: places
       }));
     } catch (e) { /* storage full or blocked: not important */ }
@@ -220,6 +232,68 @@
 
   function indentFor(path) { return /^(py|c|cpp|sh|bash|sql|md)$/.test(extOf(path)) ? 4 : 2; }
 
+  // Edits that could not be saved (PocketCode stopped, the key changed, the page closed too soon)
+  // are also kept in this page's own storage and brought back when the file is opened again.
+  var DRAFT = "pocketcode-draft:";
+  function keepDraft(tab) {
+    clearTimeout(tab.draftTimer);
+    tab.draftTimer = 0;
+    var text = tab.doc.getValue();
+    if (tab.gone || text === tab.saved) { return; }
+    try { localStorage.setItem(DRAFT + tab.path, JSON.stringify({ text: text, stamp: tab.stamp })); } catch (error) { /* storage full or blocked */ }
+  }
+  function dropDraft(path) {
+    try { localStorage.removeItem(DRAFT + path); } catch (error) { /* storage blocked */ }
+  }
+  function readDraft(path) {
+    try {
+      var draft = JSON.parse(localStorage.getItem(DRAFT + path) || "null");
+      return draft && typeof draft.text === "string" ? draft : null;
+    } catch (error) { return null; }
+  }
+  // What this tab holds is on disk now.
+  function markSaved(tab, text, stamp) {
+    tab.saved = text;
+    tab.stamp = stamp || "";
+    tab.failed = "";
+    clearTimeout(tab.draftTimer);
+    tab.draftTimer = 0;
+    if (tab.doc.getValue() === text) { dropDraft(tab.path); }
+    markDirty(tab);
+    showUnsaved();
+  }
+  function showUnsaved() {
+    var stuck = tabs.filter(function (tab) { return tab.failed; })[0];
+    $("unsaved").hidden = !stuck;
+    if (stuck) { $("unsaved").textContent = "\u26A0 " + baseName(stuck.path) + " is not saved yet. " + stuck.failed + "\nYour changes are kept in this page. Tap to try again."; }
+  }
+  $("unsaved").addEventListener("click", function () { tabs.forEach(function (tab) { if (tab.failed) { saveNow(tab); } }); });
+
+  // Quotes and spaces that look right but are not code: phone keyboards and text copied from
+  // chats and web pages have them. Python calls them "invalid character".
+  var ODD = /[\u201c\u201d\u201e\u201f\u2018\u2019\u201a\u201b\u00a0\u2007\u202f\u200b\u2060]/;
+  function straighten(text) {
+    return text.replace(/[\u201c\u201d\u201e\u201f]/g, "\"").replace(/[\u2018\u2019\u201a\u201b]/g, "'")
+      .replace(/[\u00a0\u2007\u202f]/g, " ").replace(/[\u200b\u2060]/g, "");
+  }
+  // In text and web pages a curly quote is usually meant.
+  function isCode(path) { return !/^(md|txt|html?|xml|svg|csv)?$/.test(extOf(path)); }
+  cm.on("beforeChange", function (editor, change) {
+    if (!active || !change.update || !/^(\+input|\*compose)/.test(change.origin || "") || !isCode(active.path)) { return; }
+    var typed = change.text.join("\n");
+    if (typed.length <= 40 && ODD.test(typed)) { change.update(change.from, change.to, straighten(typed).split("\n")); }
+  });
+  function fixQuotes() {
+    if (!active) { return; }
+    var text = cm.getValue(), better = straighten(text);
+    if (text === better) { toast("No curly quotes or odd spaces in this file"); return; }
+    var cursor = cm.getCursor(), scroll = cm.getScrollInfo();
+    cm.setValue(better);
+    cm.setCursor(cursor);
+    cm.scrollTo(scroll.left, scroll.top);
+    toast("Fixed. Undo (\u21B6) puts them back");
+  }
+
   // ------------------------------------------------------------------ tabs
 
   function renderTabs() {
@@ -227,8 +301,10 @@
     bar.textContent = "";
     tabs.forEach(function (tab) {
       var node = el("div", "tab" + (tab === active ? " on" : "") + (tab.doc.getValue() !== tab.saved ? " dirty" : ""));
-      var name = el("span", "", baseName(tab.path));
+      var name = el("button", "tab-name", baseName(tab.path));
       var close = el("button", "x", "✕");
+      if (tab === active) { name.setAttribute("aria-current", "true"); }
+      close.setAttribute("aria-label", "Close " + baseName(tab.path));
       node.appendChild(el("span", "dot"));
       node.appendChild(name);
       node.appendChild(close);
@@ -337,7 +413,9 @@
     problem = found;
     $("problem").hidden = !found;
     if (found) {
-      $("problem").textContent = "\u26A0 Line " + found.line + ": " + found.message;
+      var odd = found.line - 1 < cm.lineCount() && ODD.test(cm.getLine(found.line - 1)) && /invalid|expecting/i.test(found.message);
+      found.odd = odd;
+      $("problem").textContent = "\u26A0 Line " + found.line + ": " + (odd ? "tap to fix curly quotes or odd spaces." : found.message);
       if (found.line - 1 < cm.lineCount()) { problemHandle = cm.addLineClass(found.line - 1, "background", "line-error"); }
     }
     cm.refresh();
@@ -357,6 +435,7 @@
     }, 1100);
   }
   $("problem").addEventListener("click", function () {
+    if (problem && problem.odd) { fixQuotes(); return; }
     if (problem && active) { jumpTo(active.path, problem.line, problem.column); }
   });
 
@@ -382,6 +461,17 @@
       });
       tabs.push(tab);
       activate(tab);
+      var draft = readDraft(file.path);
+      if (draft && draft.text !== file.text) {
+        // Its stamp is the version these edits were made on: when the file changed since, the
+        // save asks which one to keep.
+        tab.stamp = draft.stamp || tab.stamp;
+        tab.doc.setValue(draft.text);
+        if (place) { tab.doc.setCursor({ line: place.line, ch: place.ch }); }
+        toast("Brought back your unsaved changes to " + baseName(tab.path));
+      } else {
+        dropDraft(file.path);
+      }
       return tab;
     }).catch(function (error) { delete opening[path]; if (!quiet) { fail(error); } return null; });
     return opening[path];
@@ -419,19 +509,19 @@
     if (!tab) { return Promise.resolve(true); }
     clearTimeout(tab.timer);
     if (tab.gone) { return Promise.resolve(true); }   // its file is being deleted
+    if (keep) { keepDraft(tab); }   // the page may be gone before the answer
+    else if (!tab.draftTimer) { tab.draftTimer = setTimeout(function () { keepDraft(tab); }, 1500); }
     tab.chain = (tab.chain || Promise.resolve()).then(function () {
       var text = tab.doc.getValue();
-      if (text === tab.saved) { return true; }
+      if (text === tab.saved) { markSaved(tab, text, tab.stamp); return true; }
       return api("POST", "/api/file", { path: tab.path, text: text, crlf: tab.crlf, stamp: tab.stamp }, keep).then(function (answer) {
-        tab.saved = text;
-        tab.stamp = answer.stamp || "";
-        tab.failed = false;
-        markDirty(tab);
+        markSaved(tab, text, answer.stamp);
         return true;
       }, function (error) {
+        keepDraft(tab);
         if (error.status === 409) { conflict(tab); return false; }
-        if (!tab.failed) { fail(error); }   // say it once, then keep trying quietly
-        tab.failed = true;
+        tab.failed = error.message;   // the bar above the editor says so while we keep trying
+        showUnsaved();
         clearTimeout(tab.timer);
         if (tabs.indexOf(tab) >= 0) { tab.timer = setTimeout(function () { saveNow(tab); }, 5000); }
         return false;
@@ -444,7 +534,7 @@
   function conflict(tab) {
     if (tab.asking || tabs.indexOf(tab) < 0) { return; }
     tab.asking = true;
-    openDialog(baseName(tab.path) + " was changed somewhere else (another tab, the app, or a program).\n\nKeep mine: save what is on this screen over it.\nCancel: load the other version here.", "", false, "Keep mine").then(function (choice) {
+    openDialog(baseName(tab.path) + " was changed somewhere else (another tab, the app, or a program).\n\nKeep mine: save what is on this screen over it.\nUse the other: load the other version here (Undo brings yours back).", "", false, "Keep mine", null, "Use the other").then(function (choice) {
       tab.asking = false;
       if (choice === true) {
         tab.stamp = "";
@@ -452,14 +542,13 @@
       }
       if (choice === null) {
         return get("/api/file?path=" + q(tab.path)).then(function (file) {
-          tab.saved = file.text;
-          tab.stamp = file.stamp || "";
           tab.crlf = !!file.crlf;
           tab.doc.setValue(file.text);   // Undo brings the old text back
           clearTimeout(tab.timer);
-          markDirty(tab);
+          markSaved(tab, file.text, file.stamp);
         }).catch(fail);
       }
+      // Back or Esc: not decided. Nothing is lost; the next save asks again.
     });
   }
 
@@ -471,10 +560,14 @@
       var index = tabs.indexOf(tab);
       if (!go || index < 0) { return; }
       clearTimeout(tab.timer);
+      clearTimeout(tab.draftTimer);
+      dropDraft(tab.path);
       tabs.splice(index, 1);
+      showUnsaved();
       if (active === tab) {
         active = null;
         if (tabs.length) { activate(tabs[Math.min(index, tabs.length - 1)]); return; }
+        showProblem(null);
         cm.swapDoc(CodeMirror.Doc(""));
         showLanguage();
       }
@@ -574,6 +667,7 @@
     c: ["(", ")", "{", "}", ";", "\"", "'", "=", "*", "&", "[", "]", "<", ">", "#", ",", "+", "-", "/", "%", "!", "|", "\\", "."],
     sh: ["$", "\"", "'", "|", "&", ";", "=", "(", ")", "[", "]", "{", "}", "/", ".", "-", "_", "#", ">", "<", "*", "!"]
   };
+  var KEY_LABEL = { edit: "Edit menu", tab: "Indent", untab: "Unindent", left: "Left", right: "Right", up: "Up", down: "Down", undo: "Undo", redo: "Redo", comment: "Comment" };
   var KEY_KIND = { py: "py", sql: "sql", js: "js", mjs: "js", cjs: "js", json: "js", html: "html", htm: "html", css: "js",
     c: "c", h: "c", cpp: "c", cc: "c", cxx: "c", sh: "sh", bash: "sh" };
 
@@ -625,6 +719,7 @@
       var button = el("button", "key" + (key[2] ? " " + key[2] : ""), key[0]);
       button.type = "button";
       button.dataset.action = key[1];
+      if (KEY_LABEL[key[1]]) { button.setAttribute("aria-label", KEY_LABEL[key[1]]); }
       row.appendChild(button);
     });
     row.scrollLeft = 0;
@@ -754,6 +849,8 @@
     showOutput(true);
     var state = { id: id, next: 0, carry: "", misses: 0 };
     setRunning(state);
+    lastRun = { id: id, dir: runDir };
+    remember();
     (function poll() {
       get("/api/proc?id=" + q(id) + "&from=" + state.next).then(function (part) {
         if (running !== state) { return; }
@@ -767,6 +864,8 @@
         if (pieces[0]) { appendText(clean(pieces[0])); }
         if (part.done) {
           setRunning(null);
+          lastRun = null;
+          remember();
           linkifyOutput();
           offerMissingModule();
           explainShadowedModule();
@@ -799,14 +898,15 @@
   function linkTarget(name) {
     var root = info.root + "/";
     if (name.lastIndexOf("file://", 0) === 0) { name = name.slice(7); }
-    if (name.lastIndexOf(root, 0) === 0) { return name.slice(root.length); }
+    if (name.lastIndexOf(root, 0) === 0) { return name.slice(root.length).replace(/(^|\/)\.\//g, "$1"); }
     if (name.charAt(0) === "/" || name.charAt(0) === "<") { return null; }   // outside the projects folder
     return join(runDir, name.replace(/^\.\//, ""));
   }
   function linkifyOutput() {
     // Python tracebacks, absolute paths with :line (Node), name:line at a line start (compilers),
     // and bash's "./name.sh: line N:".
-    var pattern = /File "([^"\n]+)", line (\d+)|((?:file:\/\/)?\/[^\s():"']+\.\w+):(\d+)(?::\d+)?|(^|\n)([\w.\/-]+\.(?:py|js|mjs|c|cc|cpp|h|sh)):(\d+)\b|(^|\n)([\w.\/-]+\.(?:sh|bash)): line (\d+):/g;
+    // (The {1,300} keeps a very long line without spaces from freezing the page.)
+    var pattern = /File "([^"\n]+)", line (\d+)|((?:file:\/\/)?\/[^\s():"']{1,300}\.\w{1,10}):(\d+)(?::\d+)?|(^|\n)([\w.\/-]+\.(?:py|js|mjs|c|cc|cpp|h|sh)):(\d+)\b|(^|\n)([\w.\/-]+\.(?:sh|bash)): line (\d+):/g;
     Array.prototype.forEach.call($("out-body").querySelectorAll("pre:not(.echo)"), function (pre) {
       var text = pre.textContent, last = 0, match, parts = document.createDocumentFragment(), any = false;
       pattern.lastIndex = 0;
@@ -979,6 +1079,12 @@
   }
 
 
+  // Files a program may import or include: their last edits must be on disk before it runs.
+  function saveOthers(except) {
+    return Promise.all(tabs.filter(function (tab) { return tab !== except && tab.doc.getValue() !== tab.saved; })
+      .map(function (tab) { return saveNow(tab); }));
+  }
+
   // options (from a lab test): {args, stdin} for this one run. The arguments are not kept, and
   // the input is sent as if typed, followed by end of input.
   function run(options) {
@@ -990,17 +1096,16 @@
     runDir = parentOf(tab.path);
     clearTimeout(tab.timer);
     starting = true;
+    var slow = setTimeout(function () { toast("Working on it\u2026"); }, 1500);   // a long SQL query shows nothing until its end
+    var began = function () { starting = false; clearTimeout(slow); };
     // Queued behind any save of this file that is still on its way.
-    tab.chain = (tab.chain || Promise.resolve()).then(function () {
+    tab.chain = (tab.chain || Promise.resolve()).then(function () { return saveOthers(tab); }).then(function () {
       text = tab.doc.getValue();
       var only = extOf(tab.path) === "sql" && tab === active && cm.somethingSelected() ? cm.getSelection() : "";
       return post("/api/run", { path: tab.path, text: text, crlf: tab.crlf, stamp: tab.stamp, args: once ? once.args : runArgs[tab.path] || "", only: only });
     }).then(function (answer) {
-      starting = false;
-      tab.saved = text;
-      tab.stamp = answer.stamp || "";
-      tab.failed = false;
-      markDirty(tab);
+      began();
+      markSaved(tab, text, answer.stamp);
       if (answer.open) {
         var address = answer.open;
         // Inside the PocketCode app a plain navigation is handed to the phone's browser.
@@ -1026,8 +1131,8 @@
         }
       }
     }).catch(function (error) {
-      starting = false;
-      if (error.status === 409) { conflict(tab); return; }
+      began();
+      if (error.status === 409) { keepDraft(tab); conflict(tab); return; }
       fail(error);
       saveNow(tab);   // the run did not happen, the edit must still reach the disk
     });
@@ -1104,6 +1209,7 @@
         var row = el("div", "entry"), full = join(dir, entry.name);
         var name = el("button", "name" + (entry.dir ? " dir" : ""), (entry.dir ? "▸ " : "") + entry.name);
         var more = el("button", "more", "⋯");
+        more.setAttribute("aria-label", "More for " + entry.name);
         name.addEventListener("click", function () {
           if (entry.dir) { loadDir(full); }
           else if (/\.(db|sqlite|sqlite3)$/i.test(entry.name)) { closeDrawer(); showDb(full); }
@@ -1147,6 +1253,7 @@
       }).then(function (made) {
         if (isDir) { return loadDir(dir); }
         closeDrawer();
+        dropDraft(made.path);   // left from a deleted file of the same name
         var starter = TEMPLATES[extOf(made.path)];
         var filled = starter ? post("/api/file", { path: made.path, text: starter }) : Promise.resolve();
         return filled.then(function () { return openFile(made.path); }).then(function () {
@@ -1174,6 +1281,18 @@
       if (tab.path === oldPath) { tab.path = newPath; if (tab === active) { cm.setOption("mode", MODES[extOf(newPath)] || null); } }
       else if (tab.path.lastIndexOf(oldPath + "/", 0) === 0) { tab.path = newPath + tab.path.slice(oldPath.length); }
     });
+    [places, runArgs].forEach(function (kept) {   // the cursor and the arguments go along
+      Object.keys(kept).forEach(function (path) {
+        if (path !== oldPath && path.lastIndexOf(oldPath + "/", 0) !== 0) { return; }
+        kept[newPath + path.slice(oldPath.length)] = kept[path];
+        delete kept[path];
+      });
+    });
+    if (active) {   // its ending, and so its language, may be another one now
+      showLanguage();
+      fillKeys(KEY_KIND[extOf(active.path)] || "py");
+      scheduleCheck(active);
+    }
     renderTabs();
     remember();
   }
@@ -1230,7 +1349,10 @@
     if (!entry.dir) {
       items.splice(1, 0, ["Duplicate", function () {
         var open = tabs.filter(function (t) { return t.path === path; })[0];
-        saveNow(open).then(function () { return post("/api/copy", { path: path }); })
+        saveNow(open).then(function (saved) {
+          if (!saved) { throw new Error("Could not save the file, so it was not duplicated."); }
+          return post("/api/copy", { path: path });
+        })
           .then(function (done) { return loadDir(dir).then(function () { return openFile(done.path); }); }).catch(fail);
       }]);
     }
@@ -1554,6 +1676,7 @@
       ["Insert snippet\u2026", function () { setTimeout(function () { snippetMenu(anchor); }, 0); }],
       ["Run with arguments\u2026", runWithArguments],
       ["Format file", formatFile],
+      ["Fix curly quotes and odd spaces", fixQuotes],
       ["Share\u2026", shareFile],
       ["Wrap long lines: " + (cm.getOption("lineWrapping") ? "on" : "off"), function () { cm.setOption("lineWrapping", !cm.getOption("lineWrapping")); remember(); }],
       null,
@@ -1665,8 +1788,9 @@
   // open thing. Returns false when nothing was open, so the app can go to the background.
   function goBack() {
     if (!$("menu").hidden) { closeMenu(); return true; }
-    if (!$("dialog").hidden) { closeDialog(null); return true; }
+    if (!$("dialog").hidden) { closeDialog(undefined); return true; }
     if (!$("table-dialog").hidden) { closeTableForm(); return true; }
+    if (!$("packages").hidden) { $("packages").hidden = true; return true; }
     if (!$("settings").hidden) { closeSettings(); return true; }
     if (!$("drawer").hidden) { closeDrawer(); return true; }
     if (!$("find").hidden) { closeFind(); return true; }
@@ -1865,7 +1989,7 @@
     if (running || starting) { toast("Stop the current run first."); return; }
     runDir = workDir();
     starting = true;
-    post("/api/console", { kind: kind, command: command || "", dir: runDir }).then(function (answer) {
+    saveOthers(null).then(function () { return post("/api/console", { kind: kind, command: command || "", dir: runDir }); }).then(function (answer) {
       starting = false;
       follow(answer.id, kind === "python" ? "Python console" : command);
       if (kind === "python") { $("stdin").focus(); }
@@ -1976,7 +2100,8 @@
   $("seg-installed").addEventListener("click", function () { segment = "installed"; renderPackages(); });
   $("pip-form").addEventListener("submit", function (event) {
     event.preventDefault();
-    var name = $("pip-name").value.trim();
+    // "pip install requests" is what every guide says: take the name out of it.
+    var name = $("pip-name").value.trim().replace(/^(python3?\s+-m\s+)?pip3?\s+install\s+/i, "");
     if (name) { $("pip-name").value = ""; pip("install", name); }
   });
 
@@ -2023,6 +2148,8 @@
   }
   function openLab(id) {
     if (!/^[a-z0-9][a-z0-9-]{0,59}$/.test(id)) { return; }
+    // A link can arrive while something covers the editor.
+    closeMenu(); closeDrawer(); $("settings").hidden = true; $("packages").hidden = true;
     toast("Getting the lab from PocketLearn…");
     post("/api/lab/open", { id: id }).then(function (answer) {
       labs[id] = answer.lab;
@@ -2169,7 +2296,8 @@
     $("out-title").textContent = labs[id].title;
     setStatus("Checking…");
     showOutput(true);
-    saveNow(active).then(function () {
+    saveNow(active).then(function (saved) {
+      if (!saved) { throw new Error("Your last changes could not be saved, so they were not checked. Try again."); }
       return post("/api/lab/check", { id: id, background: true });
     }).then(function (answer) {
       labJob = answer.job;
@@ -2208,7 +2336,10 @@
       appendText(error.message, "error");
     }).then(function () { starting = false; labJob = null; setCheckButton(false); });
   }
+  // Not before the page has started: opening the last files and the welcome would cover the lab.
+  var started = false;
   function labFromAddress() {
+    if (!started) { return; }
     var m = /^#lab=([a-z0-9][a-z0-9-]{0,59})$/.exec(location.hash);
     if (!m) { return; }
     history.replaceState(null, "", location.pathname + location.search);
@@ -2241,10 +2372,16 @@
     fit();
     return get("/api/procs").then(function (answer) {
       var last = answer.running[answer.running.length - 1];
-      if (last && !running) { follow(last.id, last.title); }
+      // Nothing running: did the run this page was showing finish while the page was away?
+      last = last || (answer.finished || []).filter(function (run) { return lastRun && run.id === lastRun.id; })[0];
+      if (last && !running) {
+        runDir = lastRun && lastRun.id === last.id ? lastRun.dir || "" : "";
+        follow(last.id, last.title);
+      }
     }).catch(function () { /* older server */ });
   }).then(function () {
     if (!tabs.length) { $("lab-bar").hidden = true; }
+    started = true;
     labFromAddress();
   });
 })();

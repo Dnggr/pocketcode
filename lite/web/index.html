@@ -23,7 +23,7 @@
     <button id="btn-new" class="icon" aria-label="New file"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5M12 11v6M9 14h6"/></svg></button>
     <button id="btn-settings" class="icon" aria-label="Settings and tools"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2.2"/><circle cx="9" cy="17" r="2.2"/></svg></button>
   </header>
-  <nav id="tabs"></nav>
+  <nav id="tabs" aria-label="Open files"></nav>
   <div id="find" hidden>
     <div class="find-row">
       <input id="find-text" type="text" placeholder="Find" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false">
@@ -39,6 +39,7 @@
       <button id="replace-all" class="small">All</button>
     </div>
   </div>
+  <button id="unsaved" hidden></button>
   <button id="problem" hidden></button>
   <div id="lab-bar" hidden>
     <span id="lab-title"></span>
@@ -56,7 +57,7 @@
   <section id="output" hidden>
     <div id="out-bar">
       <span id="out-title">Output</span>
-      <span id="out-status"></span>
+      <span id="out-status" role="status"></span>
       <button id="out-stop" class="small danger" hidden>Stop</button>
       <button id="out-copy" class="small">Copy</button>
       <button id="out-size" class="small" aria-label="Bigger">&#8597;</button>
@@ -148,10 +149,10 @@
 </div>
 
 <div id="dialog" hidden>
-  <form id="dialog-box">
+  <form id="dialog-box" role="dialog" aria-modal="true" aria-labelledby="dialog-title" tabindex="-1">
     <div id="dialog-title"></div>
-    <select id="dialog-select" hidden></select>
-    <input id="dialog-input" type="text" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false">
+    <select id="dialog-select" aria-label="Language" hidden></select>
+    <input id="dialog-input" type="text" aria-labelledby="dialog-title" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false">
     <div class="dialog-buttons">
       <button type="button" id="dialog-cancel" class="small">Cancel</button>
       <button id="dialog-ok" class="small primary">OK</button>
@@ -159,7 +160,7 @@
   </form>
 </div>
 
-<div id="toast" hidden></div>
+<div id="toast" role="status" hidden></div>
 
 <script src="/static/vendor/codemirror-bundle.js"></script>
 <script src="/static/labdiff.js"></script>

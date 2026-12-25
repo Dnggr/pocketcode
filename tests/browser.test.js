@@ -343,6 +343,205 @@ test("download: back up all files works through a ticket link", async (h) => {
   assert.ok(/\/zip\/\?ticket=\d+\.[0-9a-f]+$/.test(file.url()), file.url());
 });
 
+// ---------------------------------------------------------------- edits are not lost
+async function openTabs(h, files, active) {
+  await load(h);
+  await h.page.evaluate((s) => localStorage.setItem("pocketcode-lite", JSON.stringify(s)), { tabs: files, active: active || files[0], welcomed: true });
+  await load(h);
+  await h.page.waitForFunction((n) => document.querySelectorAll(".tab").length === n, files.length);
+}
+const write = (h, name, text) => fs.writeFileSync(path.join(h.root, name), text);
+const read = (h, name) => fs.readFileSync(path.join(h.root, name), "utf8");
+const code = (h) => h.page.evaluate(() => document.querySelector(".CodeMirror").CodeMirror.getValue());
+const finished = (h) => h.page.waitForFunction(() => /finished|exit code/.test(document.querySelector("#out-status").textContent), null, { timeout: 15000 });
+// Every save fails, as when PocketCode was stopped, until the page is loaded again.
+const stopSaving = (h) => h.page.evaluate(() => {
+  const real = window.fetch;
+  window.fetch = (url, options) => (url === "/api/file" ? Promise.reject(new TypeError("stopped")) : real(url, options));
+  window.saveAgain = () => { window.fetch = real; };
+});
+
+test("edits: kept when PocketCode is stopped, and brought back after a reload", async (h) => {
+  write(h, "a.py", "x = 1\n");
+  await openTabs(h, ["a.py"]);
+  await stopSaving(h);
+  await setCode(h, "precious = 1\n");
+  await h.page.waitForSelector("#unsaved:not([hidden])");
+  assert.ok((await h.page.textContent("#unsaved")).includes("a.py is not saved yet"));
+  assert.strictEqual(read(h, "a.py"), "x = 1\n");
+  await load(h);   // what the app does when it had to start PocketCode again
+  await h.page.waitForFunction(() => document.querySelector(".CodeMirror").CodeMirror.getValue() === "precious = 1\n");
+  await h.page.waitForTimeout(1500);
+  assert.strictEqual(read(h, "a.py"), "precious = 1\n");
+  assert.deepStrictEqual(await h.page.evaluate(() => Object.keys(localStorage).filter((k) => k.startsWith("pocketcode-draft"))), []);
+});
+
+test("edits: brought-back edits never overwrite a newer file without asking", async (h) => {
+  write(h, "a.py", "x = 1\n");
+  await openTabs(h, ["a.py"]);
+  await stopSaving(h);
+  await setCode(h, "mine = 1\n");
+  await h.page.waitForSelector("#unsaved:not([hidden])");
+  write(h, "a.py", "theirs = 1\n");
+  await load(h);
+  await h.page.waitForSelector("#dialog:not([hidden])");
+  assert.strictEqual(read(h, "a.py"), "theirs = 1\n");
+  await h.page.locator("#dialog button", { hasText: "Keep mine" }).tap();
+  await h.page.waitForTimeout(500);
+  assert.strictEqual(read(h, "a.py"), "mine = 1\n");
+});
+
+test("edits: the bar goes away when saving works again", async (h) => {
+  write(h, "a.py", "x = 1\n");
+  await openTabs(h, ["a.py"]);
+  await stopSaving(h);
+  await setCode(h, "y = 2\n");
+  await h.page.waitForSelector("#unsaved:not([hidden])");
+  await h.page.evaluate(() => window.saveAgain());
+  await h.page.tap("#unsaved");
+  await h.page.waitForFunction(() => document.querySelector("#unsaved").hidden);
+  assert.strictEqual(read(h, "a.py"), "y = 2\n");
+});
+
+test("edits: Back on the 'changed somewhere else' question keeps both versions", async (h) => {
+  write(h, "a.py", "x = 1\n");
+  await openTabs(h, ["a.py"]);
+  await setCode(h, "mine = 1\n");
+  write(h, "a.py", "theirs = 1\n");
+  await h.page.waitForSelector("#dialog:not([hidden])");
+  assert.ok(await h.page.evaluate(() => document.querySelector("#dialog").contains(document.activeElement)), "typing would go into the file behind the question");
+  assert.strictEqual(await h.page.evaluate(() => window.pocketcodeBack()), true);
+  await h.page.waitForTimeout(400);
+  assert.strictEqual(await code(h), "mine = 1\n");
+  assert.strictEqual(read(h, "a.py"), "theirs = 1\n");
+  await setCode(h, "mine = 2\n");
+  await h.page.waitForSelector("#dialog:not([hidden])");
+  await h.page.locator("#dialog button", { hasText: "Use the other" }).tap();
+  await h.page.waitForFunction(() => document.querySelector(".CodeMirror").CodeMirror.getValue() === "theirs = 1\n");
+});
+
+test("run: an imported file edited a moment ago is saved first", async (h) => {
+  write(h, "helper.py", "V = 'old'\n");
+  write(h, "main.py", "import helper\nprint(helper.V)\n");
+  await openTabs(h, ["main.py", "helper.py"], "helper.py");
+  await setCode(h, "V = 'new'\n");
+  await h.page.evaluate(() => { document.querySelector(".tab").click(); document.querySelector("#btn-run").click(); });   // well within the autosave's 0.9 s
+  await finished(h);
+  assert.ok((await outputText(h)).includes("new"), await outputText(h));
+});
+
+test("run: output of a run that ended while the page was away is shown", async (h) => {
+  fs.mkdirSync(path.join(h.root, "sub"));
+  write(h, "sub/slow.py", "import time\ntime.sleep(1.5)\nprint('RESULT')\nboom\n");
+  await openTabs(h, ["sub/slow.py"]);
+  await h.page.tap("#btn-run");
+  await h.page.waitForSelector("#out-input:not([hidden])");
+  await h.page.goto("about:blank");   // Android closed the page
+  await h.page.waitForTimeout(2500);
+  await load(h);
+  await finished(h);
+  assert.ok((await outputText(h)).includes("RESULT"), await outputText(h));
+  assert.strictEqual(await h.page.locator("#out-body .link").first().getAttribute("data-path"), "sub/slow.py");
+  await load(h);
+  await h.page.waitForTimeout(400);
+  assert.ok(!(await h.page.isVisible("#output")), "shown again although it was seen");
+});
+
+test("lab: Check does not judge code that could not be saved", async (h) => {
+  await openLab(h, "t-hello");
+  await setCode(h, HALF);
+  await h.page.waitForTimeout(1200);
+  await stopSaving(h);
+  await setCode(h, "print('newer')\n");
+  await check(h, "Not checked");
+  assert.ok((await outputText(h)).includes("could not be saved"), await outputText(h));
+});
+
+test("lab: a link that arrives while the files are open is not hidden behind them", async (h) => {
+  await load(h);
+  await h.page.tap("#btn-files");
+  await h.page.evaluate(() => { location.hash = "#lab=t-hello"; });
+  await h.page.waitForSelector("#lab-bar:not([hidden])");
+  assert.ok(!(await h.page.isVisible("#drawer")) && !(await h.page.isVisible("#shade")));
+});
+
+test("lab: a link that arrives while the page is still starting shows its task", async (h) => {
+  await h.page.route("**/api/info", async (route) => { await new Promise((r) => setTimeout(r, 1000)); await route.continue(); });
+  await load(h);
+  await h.page.addInitScript(() => { if (location.port) { localStorage.removeItem("pocketcode-lite"); } });   // the very first start
+  await h.page.goto("about:blank");
+  await h.page.goto(h.url, { waitUntil: "load" });
+  await h.page.evaluate(() => { location.hash = "#lab=t-hello"; });
+  await h.page.waitForSelector("#lab-bar:not([hidden])");
+  await h.page.waitForTimeout(1500);
+  assert.ok((await outputText(h)).includes("Greet."), await outputText(h));
+});
+
+// ---------------------------------------------------------------- panels, files, quotes
+test("back: closes Python packages", async (h) => {
+  await load(h);
+  await h.page.tap("#btn-settings");
+  await h.page.locator("#tool-list .tool", { hasText: "Python packages" }).tap();
+  assert.ok(await h.page.isVisible("#packages"));
+  assert.strictEqual(await h.page.evaluate(() => window.pocketcodeBack()), true, "the app would have gone to the background");
+  assert.ok(!(await h.page.isVisible("#packages")));
+});
+
+test("packages: 'pip install NAME' typed in the box installs NAME", async (h) => {
+  await load(h);
+  let asked = null;
+  await h.page.route("**/api/pip", (route) => { asked = route.request().postDataJSON(); route.fulfill({ status: 400, json: { error: "not in a test" } }); });
+  await h.page.tap("#btn-settings");
+  await h.page.locator("#tool-list .tool", { hasText: "Python packages" }).tap();
+  await h.page.fill("#pip-name", "pip install requests");
+  await h.page.locator("#pip-form button").tap();
+  await h.page.waitForTimeout(300);
+  assert.deepStrictEqual(asked, { action: "install", name: "requests" });
+});
+
+test("files: renaming the open file changes its language too", async (h) => {
+  write(h, "a.py", "x = 1\n");
+  await openTabs(h, ["a.py"]);
+  await h.page.tap("#btn-files");
+  await h.page.getByRole("button", { name: "More for a.py" }).tap();
+  await h.page.locator("#menu button", { hasText: "Rename" }).tap();
+  await h.page.fill("#dialog-input", "a.js");
+  await h.page.tap("#dialog-ok");
+  await h.page.waitForFunction(() => document.querySelector("#lang").value === "js", null, { timeout: 5000 });
+});
+
+test("files: closing the last tab takes its error bar away", async (h) => {
+  write(h, "a.py", "x = (\n");
+  await openTabs(h, ["a.py"]);
+  await h.page.waitForSelector("#problem:not([hidden])");
+  await h.page.getByRole("button", { name: "Close a.py" }).tap();
+  await h.page.waitForSelector("#empty:not([hidden])");
+  assert.ok(!(await h.page.isVisible("#problem")));
+});
+
+test("quotes: curly quotes from a phone keyboard or pasted text", async (h) => {
+  write(h, "a.py", "\n");
+  write(h, "a.md", "\n");
+  await openTabs(h, ["a.py", "a.md"]);
+  // Typed: straight at once in code, left alone in text.
+  await h.page.evaluate(() => document.querySelector(".CodeMirror").CodeMirror.focus());
+  await h.page.keyboard.insertText("\u201c");
+  await h.page.keyboard.insertText("hi\u201d");
+  assert.ok(!/[\u201c\u201d]/.test(await code(h)), await code(h));
+  await h.page.locator(".tab", { hasText: "a.md" }).tap();
+  await h.page.evaluate(() => document.querySelector(".CodeMirror").CodeMirror.focus());
+  await h.page.keyboard.insertText("\u201c");
+  assert.ok((await code(h)).includes("\u201c"));
+  // Pasted into code: the error bar explains it and fixes it with a tap.
+  await h.page.locator(".tab", { hasText: "a.py" }).tap();
+  await setCode(h, "print(\u201chi\u201d)\nx =\u00a01\n");
+  await h.page.waitForSelector("#problem:not([hidden])");
+  assert.ok((await h.page.textContent("#problem")).includes("curly quotes"), await h.page.textContent("#problem"));
+  await h.page.tap("#problem");
+  assert.strictEqual(await code(h), 'print("hi")\nx = 1\n');
+  await h.page.waitForFunction(() => document.querySelector("#problem").hidden);
+});
+
 // ---------------------------------------------------------------- runner
 (async () => {
   const filter = process.argv[2] || "";
