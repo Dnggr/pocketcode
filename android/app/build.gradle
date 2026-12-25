@@ -12,7 +12,7 @@ android {
         targetSdk 34
         // CI sets a rising version code so a newer build always counts as an update.
         versionCode((System.getenv('GITHUB_RUN_NUMBER') ?: '1') as int)
-        versionName '0.1.0'
+        versionName '0.2.0'
     }
 
     // Release signing from the environment. The workflow decodes the keystore from the

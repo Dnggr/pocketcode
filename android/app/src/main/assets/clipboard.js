@@ -20,7 +20,10 @@
 
   function writeText(text) {
     try {
-      bridge.writeText(String(text));
+      // false: Android did not take it (too long). An app from before 0.2.0 answers nothing.
+      if (bridge.writeText(String(text)) === false) {
+        return Promise.reject(new Error("The text is too long for the clipboard."));
+      }
       return Promise.resolve();
     } catch (error) {
       return Promise.reject(error);

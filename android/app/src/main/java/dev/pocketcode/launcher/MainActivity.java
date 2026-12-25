@@ -1,9 +1,10 @@
 package dev.pocketcode.launcher;
 
 import android.app.Activity;
-import android.content.ActivityNotFoundException;
 import android.content.ClipData;
 import android.content.ClipboardManager;
+import android.content.ComponentName;
+import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
@@ -12,6 +13,8 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.Message;
+import android.os.SystemClock;
+import android.provider.Settings;
 import android.util.Base64;
 import android.view.Gravity;
 import android.view.View;
@@ -29,7 +32,9 @@ import android.widget.Button;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
+import android.widget.ScrollView;
 import android.widget.TextView;
+import android.widget.Toast;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -41,6 +46,7 @@ import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.SecureRandom;
+import java.util.ArrayList;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
@@ -88,10 +94,21 @@ public class MainActivity extends Activity {
     private static final int SIGNED_IN = 2;     // PocketCode that proved it knows this app's key
     private static final int NEEDS_KEY = 3;     // PocketCode with a key, but not this app's yet
 
+    /** The second button on a problem screen. */
+    private static final int NO_HELP = 0;
+    private static final int OPEN_TERMUX = 1;
+    private static final int GET_TERMUX = 2;
+    private static final int APP_SETTINGS = 3;
+    private static final String TERMUX_PAGE = "https://f-droid.org/packages/com.termux/";
+
+    /** A lab that was asked for but not opened yet, when Android closes the app meanwhile. */
+    private static final String STATE_LAB = "lab";
+
     private static final int REQUEST_PERMISSION = 1;
     private static final int REQUEST_FILE = 2;
     private static final long POLL_MS = 1500;
     private static final long START_TIMEOUT_MS = 120_000;
+    private static final long CRASH_LOOP_MS = 30_000;
 
     private final Handler main = new Handler(Looper.getMainLooper());
     private final ExecutorService io = Executors.newSingleThreadExecutor();
@@ -99,13 +116,23 @@ public class MainActivity extends Activity {
 
     private FrameLayout root;
     private WebView web;
-    private LinearLayout statusView;
+    /** The start screen and its messages, which scroll: they are long, and a phone on its side is low. */
+    private ScrollView statusScreen;
     private ProgressBar spinner;
     private TextView message;
     private Button retryButton;
-    private Button termuxButton;
+    private Button helpButton;
 
     private boolean ideShown;
+    /** The problem on screen (a string id), or 0. */
+    private int problem;
+    private boolean resumed;
+    /** Start, or start again, as soon as the app is in front: Android refuses it from the background. */
+    private boolean startWhenVisible;
+    /** The editor page has loaded: from then on a lab opens by changing only the #lab=... part. */
+    private boolean pageReady;
+    private int pageCrashes;
+    private long lastPageCrash;
     /** Bumped whenever a new start attempt begins, so older polling loops stop. */
     private int attempt;
     private ValueCallback<Uri[]> fileCallback;
@@ -116,6 +143,8 @@ public class MainActivity extends Activity {
     private String appToken;
     /** A lab id from a pocketcode://lab/<id> link, waiting until the editor is showing. */
     private String pendingLab;
+    /** The lab in the address being loaded: asked for again if that load fails. */
+    private String loadingLab;
     private String clipboardScript = "";
 
     @Override
@@ -123,12 +152,28 @@ public class MainActivity extends Activity {
         super.onCreate(savedInstanceState);
         clipboardScript = readAsset("clipboard.js");
         appToken = loadAppToken();
-        pendingLab = labFrom(getIntent());
+        if (savedInstanceState != null) {
+            // Android closed the app and brings it back with the intent it was started with: a lab
+            // that was opened days ago must not open again over the file on screen now.
+            pendingLab = savedInstanceState.getString(STATE_LAB);
+        } else if ((getIntent().getFlags() & Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) == 0) {
+            pendingLab = labFrom(getIntent());
+        }
         buildLayout();
-        start();
+        showWorking();
+        startWhenVisible = true;
     }
 
-    /** The app is already open (singleTask) and a lab link arrives. */
+    @Override
+    protected void onSaveInstanceState(Bundle state) {
+        super.onSaveInstanceState(state);
+        String lab = pendingLab != null ? pendingLab : loadingLab;
+        if (lab != null) {
+            state.putString(STATE_LAB, lab);
+        }
+    }
+
+    /** The app is already open (singleTask) and a lab link arrives. onResume always follows. */
     @Override
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
@@ -138,8 +183,8 @@ public class MainActivity extends Activity {
             return;
         }
         pendingLab = lab;
-        if (ideShown) {
-            openPendingLab();
+        if (problem != 0) {
+            startWhenVisible = true;   // the tap asks for the editor: do not leave the old message there
         }
     }
 
@@ -161,46 +206,85 @@ public class MainActivity extends Activity {
         return id.matches("[a-z0-9][a-z0-9-]{0,59}") ? id : null;
     }
 
-    private void openPendingLab() {
-        if (pendingLab == null) {
-            return;
-        }
-        // Same page, new hash: the editor's hashchange handler opens the lab without a reload.
-        web.loadUrl(IDE_URL + "#lab=" + pendingLab);
-        pendingLab = null;
-    }
-
     @Override
     protected void onResume() {
         super.onResume();
+        resumed = true;
         // The clipboard may have changed while another app was in front.
-        if (clipboardBridge != null) {
-            clipboardBridge.invalidate();
+        clipboardBridge.invalidate();
+        if (startWhenVisible) {
+            start();
+        } else if (ideShown || problem != 0) {
+            checkAgain();
         }
-        // Coming back to the app: if the IDE was killed in the background, start it again.
-        if (ideShown) {
-            final int mine = attempt;
-            io.execute(() -> {
-                // One missed answer on a busy phone is not a dead server: ask three times.
-                boolean healthy = false;
-                for (int i = 0; i < 3 && !healthy; i++) {
-                    healthy = usable(serverState());
-                    if (!healthy && i < 2) {
-                        try {
-                            Thread.sleep(700);
-                        } catch (InterruptedException e) {
-                            return;
-                        }
-                    }
+    }
+
+    @Override
+    protected void onPause() {
+        resumed = false;
+        super.onPause();
+    }
+
+    /**
+     * Back in front. The editor may have been stopped in the background: start it again. A problem
+     * on screen may be solved by now (Termux installed, "pocketcode start" typed there, the
+     * permission given in Android's settings): then go on without a tap on Try again. A lab link
+     * opens here too, once it is certain that the editor still answers.
+     */
+    private void checkAgain() {
+        final int mine = attempt;
+        // One missed answer on a busy phone is not a dead server: ask three times.
+        final int tries = ideShown ? 3 : 1;
+        background(() -> {
+            int answer = serverState();
+            for (int i = 1; i < tries && !usable(answer); i++) {
+                try {
+                    Thread.sleep(700);
+                } catch (InterruptedException e) {
+                    return;
                 }
-                if (!healthy) {
-                    main.post(() -> {
-                        if (mine == attempt) {
-                            start();
-                        }
-                    });
+                answer = serverState();
+            }
+            final int state = answer;
+            main.post(() -> {
+                if (mine != attempt) {
+                    return;
+                }
+                if (!usable(state)) {
+                    if (ideShown || problemSolved()) {
+                        start();
+                    }
+                } else if (web == null) {
+                    start();   // makes one first
+                } else if (!ideShown || (state == SIGNED_IN) != bridgesAdded || (pendingLab != null && !pageReady)) {
+                    loadIde(state);
+                } else if (pendingLab != null) {
+                    // Same page, new hash: the editor's hashchange handler opens the lab without a reload.
+                    web.loadUrl(IDE_URL + "#lab=" + pendingLab);
+                    pendingLab = null;
                 }
             });
+        });
+    }
+
+    /** Whether what the message on screen asks for has been done. */
+    private boolean problemSolved() {
+        if (problem == R.string.no_termux) {
+            return isTermuxInstalled();
+        }
+        if (problem == R.string.no_permission) {
+            return checkSelfPermission(TERMUX_PERMISSION) == PackageManager.PERMISSION_GRANTED;
+        }
+        if (problem == R.string.old_termux) {
+            return knowsRunCommand();
+        }
+        return problem == R.string.cannot_ask_termux;
+    }
+
+    /** Work for the background thread; nothing once the app is closing. */
+    private void background(Runnable work) {
+        if (!io.isShutdown()) {
+            io.execute(work);
         }
     }
 
@@ -208,7 +292,7 @@ public class MainActivity extends Activity {
     public void onWindowFocusChanged(boolean hasFocus) {
         super.onWindowFocusChanged(hasFocus);
         // Android only allows clipboard reads while this window has focus.
-        if (hasFocus && clipboardBridge != null) {
+        if (hasFocus) {
             clipboardBridge.invalidate();
         }
     }
@@ -216,10 +300,10 @@ public class MainActivity extends Activity {
     @Override
     protected void onDestroy() {
         attempt++;
+        main.removeCallbacksAndMessages(null);
         io.shutdownNow();
-        if (web != null) {
-            web.destroy();
-        }
+        clipboardBridge.close();
+        dropWebView();
         super.onDestroy();
     }
 
@@ -229,12 +313,15 @@ public class MainActivity extends Activity {
      */
     @Override
     public void onBackPressed() {
-        String current = web != null && ideShown ? web.getUrl() : null;
+        String current = web != null && ideShown && pageReady ? web.getUrl() : null;
         if (current != null && Uri.parse(current).getPort() == IDE_PORT) {
             web.evaluateJavascript(
                     "(function(){try{if(typeof window.pocketcodeBack!=='function')return 2;"
                             + "return window.pocketcodeBack()?1:0}catch(e){return 0}})()",
                     value -> {
+                        if (isDestroyed()) {
+                            return;
+                        }
                         if ("2".equals(value)) {
                             // Not the editor page (an error or sign-in page): check and load the editor again.
                             start();
@@ -254,14 +341,14 @@ public class MainActivity extends Activity {
         root.setBackgroundColor(getColor(R.color.background));
         root.setFitsSystemWindows(true);
 
-        addWebView();
+        clipboardBridge = new ClipboardBridge(getApplicationContext());
+        appBridge = new AppBridge();
 
         int pad = dp(24);
-        statusView = new LinearLayout(this);
+        LinearLayout statusView = new LinearLayout(this);
         statusView.setOrientation(LinearLayout.VERTICAL);
         statusView.setGravity(Gravity.CENTER);
         statusView.setPadding(pad, pad, pad, pad);
-        statusView.setBackgroundColor(getColor(R.color.background));
 
         spinner = new ProgressBar(this);
         statusView.addView(spinner, wrap());
@@ -269,6 +356,7 @@ public class MainActivity extends Activity {
         message = new TextView(this);
         message.setTextColor(getColor(R.color.text));
         message.setTextSize(16);
+        message.setTextIsSelectable(true);   // the commands in it can be copied
         message.setPadding(0, dp(16), 0, dp(16));
         statusView.addView(message, wrap());
 
@@ -277,25 +365,64 @@ public class MainActivity extends Activity {
         retryButton.setOnClickListener(v -> start());
         statusView.addView(retryButton, wrap());
 
-        termuxButton = new Button(this);
-        termuxButton.setText(R.string.open_termux);
-        termuxButton.setOnClickListener(v -> openTermux());
-        statusView.addView(termuxButton, wrap());
+        helpButton = new Button(this);
+        statusView.addView(helpButton, wrap());
 
-        root.addView(statusView, new FrameLayout.LayoutParams(
+        TextView version = new TextView(this);
+        version.setText(getString(R.string.version, appVersion()));
+        version.setTextColor(getColor(R.color.text));
+        version.setAlpha(0.7f);
+        version.setTextSize(12);
+        version.setPadding(0, dp(24), 0, 0);
+        statusView.addView(version, wrap());
+
+        statusScreen = new ScrollView(this);
+        statusScreen.setFillViewport(true);
+        statusScreen.setBackgroundColor(getColor(R.color.background));
+        statusScreen.addView(statusView);
+        root.addView(statusScreen, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         setContentView(root);
     }
 
-    /** Create the WebView and put it behind the status screen. */
-    private void addWebView() {
-        web = new WebView(this);
+    /**
+     * Create the WebView and put it behind the status screen. False when Android has none to give:
+     * it is turned off, or being updated right now.
+     */
+    private boolean addWebView() {
+        try {
+            web = new WebView(this);
+        } catch (RuntimeException e) {
+            web = null;
+            return false;
+        }
         bridgesAdded = false;   // a new WebView starts without them; loadIde adds them when allowed
+        pageReady = false;
         web.setBackgroundColor(getColor(R.color.background));
         web.setVisibility(View.INVISIBLE);
         configureWebView();
         root.addView(web, 0, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        return true;
+    }
+
+    private void dropWebView() {
+        fileCallback = null;   // belongs to the page that goes away
+        if (web != null) {
+            root.removeView(web);
+            web.destroy();
+            web = null;
+        }
+    }
+
+    /** This app's version, for its start screen and the editor's Help. */
+    private String appVersion() {
+        try {
+            String name = getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
+            return name == null ? "" : name;
+        } catch (PackageManager.NameNotFoundException e) {
+            return "";
+        }
     }
 
     private LinearLayout.LayoutParams wrap() {
@@ -308,29 +435,47 @@ public class MainActivity extends Activity {
     }
 
     private void showWorking() {
-        ideShown = false;
-        getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-        web.setVisibility(View.INVISIBLE);
-        statusView.setVisibility(View.VISIBLE);
+        hideIde();
+        problem = 0;
         spinner.setVisibility(View.VISIBLE);
         message.setText(R.string.starting);
         retryButton.setVisibility(View.GONE);
-        termuxButton.setVisibility(View.GONE);
+        helpButton.setVisibility(View.GONE);
     }
 
-    private void showProblem(int textId, boolean offerTermux) {
-        ideShown = false;
-        web.setVisibility(View.INVISIBLE);
-        statusView.setVisibility(View.VISIBLE);
+    private void showProblem(int textId, int help) {
+        hideIde();
+        problem = textId;
         spinner.setVisibility(View.GONE);
         message.setText(textId);
         retryButton.setVisibility(View.VISIBLE);
-        termuxButton.setVisibility(offerTermux ? View.VISIBLE : View.GONE);
+        helpButton.setVisibility(help == NO_HELP ? View.GONE : View.VISIBLE);
+        if (help == OPEN_TERMUX) {
+            helpButton.setText(R.string.open_termux);
+            helpButton.setOnClickListener(v -> openTermux());
+        } else if (help == GET_TERMUX) {
+            helpButton.setText(R.string.get_termux);
+            helpButton.setOnClickListener(v -> openInBrowser(Uri.parse(TERMUX_PAGE)));
+        } else if (help == APP_SETTINGS) {
+            helpButton.setText(R.string.app_settings);
+            helpButton.setOnClickListener(v -> open(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                    Uri.fromParts("package", getPackageName(), null))));
+        }
+    }
+
+    private void hideIde() {
+        ideShown = false;
+        getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        if (web != null) {
+            web.setVisibility(View.INVISIBLE);
+        }
+        statusScreen.setVisibility(View.VISIBLE);
     }
 
     private void showIde() {
         ideShown = true;
-        statusView.setVisibility(View.GONE);
+        problem = 0;
+        statusScreen.setVisibility(View.GONE);
         web.setVisibility(View.VISIBLE);
         web.requestFocus();
     }
@@ -339,9 +484,21 @@ public class MainActivity extends Activity {
 
     /** Show the IDE if it is already running; otherwise ask Termux to start it and wait. */
     private void start() {
+        if (isDestroyed()) {
+            return;
+        }
         final int mine = ++attempt;
         showWorking();
-        io.execute(() -> {
+        if (!resumed) {
+            startWhenVisible = true;
+            return;
+        }
+        startWhenVisible = false;
+        if (web == null && !addWebView()) {
+            showProblem(R.string.no_webview, NO_HELP);
+            return;
+        }
+        background(() -> {
             final int state = serverState();
             main.post(() -> {
                 if (mine != attempt) {
@@ -360,7 +517,12 @@ public class MainActivity extends Activity {
 
     private void startThroughTermux(int mine) {
         if (!isTermuxInstalled()) {
-            showProblem(R.string.no_termux, false);
+            showProblem(R.string.no_termux, GET_TERMUX);
+            return;
+        }
+        if (!knowsRunCommand()) {
+            // Asking for a permission that does not exist is refused without a question.
+            showProblem(R.string.old_termux, GET_TERMUX);
             return;
         }
         if (checkSelfPermission(TERMUX_PERMISSION) != PackageManager.PERMISSION_GRANTED) {
@@ -369,11 +531,12 @@ public class MainActivity extends Activity {
             requestPermissions(new String[] {TERMUX_PERMISSION}, REQUEST_PERMISSION);
             return;
         }
-        if (!sendStartCommand()) {
-            showProblem(R.string.cannot_ask_termux, true);
+        int refused = sendStartCommand();
+        if (refused != 0) {
+            showProblem(refused, refused == R.string.old_termux ? GET_TERMUX : OPEN_TERMUX);
             return;
         }
-        waitUntilHealthy(mine, System.currentTimeMillis() + START_TIMEOUT_MS);
+        waitUntilHealthy(mine, SystemClock.elapsedRealtime() + START_TIMEOUT_MS);
     }
 
     @Override
@@ -385,7 +548,7 @@ public class MainActivity extends Activity {
         if (results.length > 0 && results[0] == PackageManager.PERMISSION_GRANTED) {
             start();
         } else {
-            showProblem(R.string.no_permission, false);
+            showProblem(R.string.no_permission, APP_SETTINGS);
         }
     }
 
@@ -398,11 +561,22 @@ public class MainActivity extends Activity {
         }
     }
 
+    /** Whether this Termux lets other apps start commands: very old versions do not. */
+    private boolean knowsRunCommand() {
+        try {
+            getPackageManager().getPermissionInfo(TERMUX_PERMISSION, 0);
+            return true;
+        } catch (PackageManager.NameNotFoundException e) {
+            return false;
+        }
+    }
+
     /**
      * Ask Termux to run "pocketcode lite --app-token KEY" in the background. An older pocketcode
      * ignores the key and just starts; an older server does not need one.
+     * Returns 0, or the message that says why it could not be asked.
      */
-    private boolean sendStartCommand() {
+    private int sendStartCommand() {
         Intent intent = new Intent();
         intent.setClassName(TERMUX, TERMUX_SERVICE);
         intent.setAction("com.termux.RUN_COMMAND");
@@ -411,16 +585,16 @@ public class MainActivity extends Activity {
         intent.putExtra("com.termux.RUN_COMMAND_WORKDIR", TERMUX_HOME);
         intent.putExtra("com.termux.RUN_COMMAND_BACKGROUND", true);
         try {
-            startForegroundService(intent);
-            return true;
+            // null: this Termux has no such service (too old), or Android has turned Termux off.
+            return startForegroundService(intent) == null ? R.string.old_termux : 0;
         } catch (RuntimeException e) {
             // SecurityException: permission missing. IllegalStateException: Android refused the start.
-            return false;
+            return R.string.cannot_ask_termux;
         }
     }
 
     private void waitUntilHealthy(int mine, long deadline) {
-        io.execute(() -> {
+        background(() -> {
             final int state = serverState();
             main.post(() -> {
                 if (mine != attempt) {
@@ -428,8 +602,8 @@ public class MainActivity extends Activity {
                 }
                 if (usable(state)) {
                     loadIde(state);
-                } else if (System.currentTimeMillis() > deadline) {
-                    showProblem(state == NEEDS_KEY ? R.string.key_refused : R.string.not_started, true);
+                } else if (SystemClock.elapsedRealtime() > deadline) {
+                    showProblem(state == NEEDS_KEY ? R.string.key_refused : R.string.not_started, OPEN_TERMUX);
                 } else {
                     main.postDelayed(() -> {
                         if (mine == attempt) {
@@ -487,7 +661,7 @@ public class MainActivity extends Activity {
         try {
             connection = (HttpURLConnection) new URL(address).openConnection(java.net.Proxy.NO_PROXY);
             connection.setConnectTimeout(1500);
-            connection.setReadTimeout(1500);
+            connection.setReadTimeout(3000);   // a phone busy compiling answers late
             connection.setUseCaches(false);
             connection.setInstanceFollowRedirects(false);
             if (connection.getResponseCode() != 200) {
@@ -546,8 +720,23 @@ public class MainActivity extends Activity {
     private void openTermux() {
         Intent intent = getPackageManager().getLaunchIntentForPackage(TERMUX);
         if (intent != null) {
-            startActivity(intent);
+            open(intent);
+        } else {
+            toast(R.string.cannot_open);   // uninstalled or turned off meanwhile
         }
+    }
+
+    private void open(Intent intent) {
+        try {
+            startActivity(intent);
+        } catch (RuntimeException e) {
+            // Nothing on this phone can open it, or Android does not allow this app to.
+            toast(R.string.cannot_open);
+        }
+    }
+
+    private void toast(int textId) {
+        Toast.makeText(this, textId, Toast.LENGTH_LONG).show();
     }
 
     // -------------------------------------------------------------- WebView
@@ -560,15 +749,20 @@ public class MainActivity extends Activity {
      */
     private void loadIde(int state) {
         boolean trusted = state == SIGNED_IN;
+        attempt++;   // whatever was still waiting for the editor is done
         showIde();
+        pageReady = false;
         setBridges(trusted);
         StringBuilder address = new StringBuilder(IDE_URL);
         if (trusted) {
             address.append("?token=").append(appToken);
         }
         if (pendingLab != null) {
-            address.append("#lab=").append(pendingLab);
+            loadingLab = pendingLab;
             pendingLab = null;
+        }
+        if (loadingLab != null) {
+            address.append("#lab=").append(loadingLab);
         }
         web.loadUrl(address.toString());
     }
@@ -605,13 +799,6 @@ public class MainActivity extends Activity {
         // The bridges are added by loadIde, and only for a server that proved it knows this app's
         // key. Only the IDE on this device is ever loaded in this WebView (see isIde), so outside
         // web pages never see them.
-        if (clipboardBridge == null) {
-            clipboardBridge = new ClipboardBridge((ClipboardManager) getSystemService(CLIPBOARD_SERVICE));
-        }
-        if (appBridge == null) {
-            appBridge = new AppBridge();
-        }
-
         web.setWebViewClient(new WebViewClient() {
             @Override
             public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
@@ -632,12 +819,16 @@ public class MainActivity extends Activity {
             public void onPageFinished(WebView view, String url) {
                 // Again, in case the page replaced its global objects while loading. The script is idempotent.
                 injectClipboard(view);
+                if (view == web && ideShown && url != null && isIde(Uri.parse(url))) {
+                    pageReady = true;
+                    loadingLab = null;
+                }
             }
 
             @Override
             public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
                 // The IDE page itself failed to load: the server is gone. Start it again.
-                if (request.isForMainFrame() && isIde(request.getUrl())) {
+                if (view == web && request.isForMainFrame() && isIde(request.getUrl())) {
                     start();
                 }
             }
@@ -646,13 +837,20 @@ public class MainActivity extends Activity {
             public boolean onRenderProcessGone(WebView view, android.webkit.RenderProcessGoneDetail detail) {
                 // Android reclaimed the page's memory (common on low-RAM phones) or the page crashed.
                 // Unhandled, this closes the whole app. Replace the dead WebView and load the IDE again.
-                if (view == web) {
-                    root.removeView(web);
-                    web.destroy();
-                    addWebView();
-                    start();
-                } else {
+                if (view != web) {
                     view.destroy();
+                    return true;
+                }
+                dropWebView();
+                long now = SystemClock.elapsedRealtime();
+                pageCrashes = now - lastPageCrash < CRASH_LOOP_MS ? pageCrashes + 1 : 1;
+                lastPageCrash = now;
+                if (pageCrashes >= 3) {
+                    pageCrashes = 0;
+                    attempt++;
+                    showProblem(R.string.page_crashed, NO_HELP);   // not for ever: that empties the battery
+                } else {
+                    start();   // in the background: only once the app is in front again
                 }
                 return true;
             }
@@ -667,7 +865,7 @@ public class MainActivity extends Activity {
                     @Override
                     public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest request) {
                         Uri uri = request.getUrl();
-                        if (isIde(uri)) {
+                        if (web != null && isIde(uri)) {
                             web.loadUrl(uri.toString());
                         } else {
                             openInBrowser(uri);
@@ -689,11 +887,16 @@ public class MainActivity extends Activity {
                     fileCallback.onReceiveValue(null);
                 }
                 fileCallback = callback;
+                Intent pick = params.createIntent();
+                if (params.getMode() == FileChooserParams.MODE_OPEN_MULTIPLE) {
+                    pick.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);   // createIntent leaves this out
+                }
                 try {
-                    startActivityForResult(params.createIntent(), REQUEST_FILE);
+                    startActivityForResult(pick, REQUEST_FILE);
                     return true;
-                } catch (ActivityNotFoundException e) {
+                } catch (RuntimeException e) {
                     fileCallback = null;
+                    toast(R.string.cannot_open);
                     return false;
                 }
             }
@@ -712,9 +915,25 @@ public class MainActivity extends Activity {
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
         if (requestCode == REQUEST_FILE && fileCallback != null) {
-            fileCallback.onReceiveValue(WebChromeClient.FileChooserParams.parseResult(resultCode, data));
+            fileCallback.onReceiveValue(pickedFiles(resultCode, data));
             fileCallback = null;
         }
+    }
+
+    /** The chosen files. parseResult knows only one; several arrive as the intent's clip data. */
+    private static Uri[] pickedFiles(int resultCode, Intent data) {
+        ClipData several = resultCode == RESULT_OK && data != null ? data.getClipData() : null;
+        if (several == null || several.getItemCount() == 0) {
+            return WebChromeClient.FileChooserParams.parseResult(resultCode, data);
+        }
+        ArrayList<Uri> files = new ArrayList<>();
+        for (int i = 0; i < several.getItemCount(); i++) {
+            Uri file = several.getItemAt(i).getUri();
+            if (file != null) {
+                files.add(file);
+            }
+        }
+        return files.toArray(new Uri[0]);
     }
 
     private void injectClipboard(WebView view) {
@@ -747,12 +966,18 @@ public class MainActivity extends Activity {
      */
     private static final class ClipboardBridge {
         private final ClipboardManager manager;
+        private final ClipboardManager.OnPrimaryClipChangedListener listener = this::invalidate;
         private volatile String cached = "";
         private volatile boolean stale = true;
 
-        ClipboardBridge(ClipboardManager manager) {
-            this.manager = manager;
-            manager.addPrimaryClipChangedListener(this::invalidate);
+        /** The application's context: the clipboard keeps its listeners, and with them their context. */
+        ClipboardBridge(Context context) {
+            manager = (ClipboardManager) context.getSystemService(Context.CLIPBOARD_SERVICE);
+            manager.addPrimaryClipChangedListener(listener);
+        }
+
+        void close() {
+            manager.removePrimaryClipChangedListener(listener);
         }
 
         void invalidate() {
@@ -786,15 +1011,17 @@ public class MainActivity extends Activity {
             return cached;
         }
 
+        /** False when Android did not take the text: too long for the clipboard (about 1 MB). */
         @JavascriptInterface
-        public void writeText(String text) {
+        public boolean writeText(String text) {
             String value = text == null ? "" : text;
             try {
                 manager.setPrimaryClip(ClipData.newPlainText("PocketCode", value));
                 cached = value;
                 stale = false;
+                return true;
             } catch (RuntimeException e) {
-                // Nothing useful to do: the page's write simply has no effect.
+                return false;
             }
         }
     }
@@ -805,6 +1032,12 @@ public class MainActivity extends Activity {
      * while a program runs (no wake lock in a WebView).
      */
     private final class AppBridge {
+        /** Shown in the editor's Help, next to PocketCode's own version. */
+        @JavascriptInterface
+        public String version() {
+            return appVersion();
+        }
+
         /** A share bigger than this would crash Android's binder; nobody shares more by hand. */
         private static final int MAX_SHARE_CHARS = 200_000;
 
@@ -856,12 +1089,8 @@ public class MainActivity extends Activity {
     }
 
     private void openInBrowser(Uri uri) {
-        try {
-            Intent intent = new Intent(Intent.ACTION_VIEW, uri);
-            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-            startActivity(intent);
-        } catch (ActivityNotFoundException e) {
-            // No app can open this address; nothing useful to do.
-        }
+        Intent intent = new Intent(Intent.ACTION_VIEW, uri);
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        open(intent);
     }
 }
