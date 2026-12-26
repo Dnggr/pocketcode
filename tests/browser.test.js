@@ -620,6 +620,21 @@ test("files: a new file does not get the arguments of a deleted one", async (h) 
   assert.deepStrictEqual(kept.places, {});
 });
 
+test("files: a header file is coloured and indented like C", async (h) => {
+  for (const [name, mode] of [["shapes.h", "text/x-csrc"], ["shapes.hpp", "text/x-c++src"], ["main.cc", "text/x-c++src"]]) {
+    fs.writeFileSync(path.join(h.root, name), "int area(int w, int h);\n");
+    await load(h);
+    await h.page.tap("#btn-files");
+    await h.page.locator("#file-list .name", { hasText: new RegExp("^" + name.replace(".", "\\.") + "$") }).tap();
+    await h.page.waitForFunction((n) => document.title.startsWith(n), name);
+    const got = await h.page.evaluate(() => {
+      const cm = document.querySelector(".CodeMirror").CodeMirror;
+      return [cm.getOption("mode"), cm.getOption("indentUnit"), document.querySelectorAll(".cm-type, .cm-variable-3").length > 0];
+    });
+    assert.deepStrictEqual(got, [mode, 4, true], name);
+  }
+});
+
 test("files: renaming the open file changes its indentation", async (h) => {
   write(h, "a.js", "x = 1;\n");
   await openTabs(h, ["a.js"]);

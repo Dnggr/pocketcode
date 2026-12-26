@@ -176,7 +176,8 @@
   var MODES = {
     py: "python", js: "javascript", mjs: "javascript", cjs: "javascript", json: { name: "javascript", json: true },
     ts: { name: "javascript", typescript: true }, html: "htmlmixed", htm: "htmlmixed", xml: "xml", svg: "xml", css: "css",
-    sql: "text/x-sqlite", sh: "shell", bash: "shell", md: "markdown", c: "text/x-csrc", cpp: "text/x-c++src"
+    sql: "text/x-sqlite", sh: "shell", bash: "shell", md: "markdown", c: "text/x-csrc", h: "text/x-csrc", cpp: "text/x-c++src",
+    cc: "text/x-c++src", cxx: "text/x-c++src", hpp: "text/x-c++src", hh: "text/x-c++src"
   };
   // The languages a new file can be in. The file name ending decides how it runs.
   var LANGUAGES = [["py", "Python"], ["js", "JavaScript"], ["sql", "SQL"], ["html", "HTML"], ["c", "C"], ["cpp", "C++"],
@@ -236,7 +237,7 @@
   }
   applyFontSize();
 
-  function indentFor(path) { return /^(py|c|cpp|sh|bash|sql|md)$/.test(extOf(path)) ? 4 : 2; }
+  function indentFor(path) { return /^(py|c|h|cpp|cc|cxx|hpp|hh|sh|bash|sql|md)$/.test(extOf(path)) ? 4 : 2; }
 
   // Edits that could not be saved (PocketCode stopped, the key changed, the page closed too soon)
   // are also kept in this page's own storage and brought back when the file is opened again.
@@ -685,7 +686,7 @@
   };
   var KEY_LABEL = { edit: "Edit menu", tab: "Indent", untab: "Unindent", left: "Left", right: "Right", up: "Up", down: "Down", undo: "Undo", redo: "Redo", comment: "Comment" };
   var KEY_KIND = { py: "py", sql: "sql", js: "js", mjs: "js", cjs: "js", json: "js", html: "html", htm: "html", css: "js",
-    c: "c", h: "c", cpp: "c", cc: "c", cxx: "c", sh: "sh", bash: "sh" };
+    c: "c", h: "c", cpp: "c", cc: "c", cxx: "c", hpp: "c", hh: "c", sh: "sh", bash: "sh" };
 
   function typeInto(input, text) {
     var start = input.selectionStart, end = input.selectionEnd;
@@ -1678,7 +1679,7 @@
       ["struct", "struct Point {\n    int x;\n    int y;\n};\n"]
     ]
   };
-  var SNIPPET_KIND = { py: "py", js: "js", mjs: "js", cjs: "js", sql: "sql", html: "html", htm: "html", c: "c", cpp: "c", cc: "c", cxx: "c", h: "c" };
+  var SNIPPET_KIND = { py: "py", js: "js", mjs: "js", cjs: "js", sql: "sql", html: "html", htm: "html", c: "c", cpp: "c", cc: "c", cxx: "c", h: "c", hpp: "c", hh: "c" };
   function snippetMenu(anchor) {
     var list = active && SNIPPETS[SNIPPET_KIND[extOf(active.path)]];
     if (!list) { toast("No snippets for this kind of file."); return; }
