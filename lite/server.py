@@ -1066,11 +1066,21 @@ def lab_sql_authorizer(action, first, second, database, trigger):
     return sqlite3.SQLITE_OK
 
 
-def sql_lab_test(text, test):
+SQL_TOO_LONG = "Still running after %d seconds. Does a WITH RECURSIVE have a WHERE that ends it? Does every JOIN have its ON?"
+
+
+def sql_lab_test(text, test, stop=None):
+    """Run the file and the test's query. "ended" is as in run_lab_test."""
     connection = sqlite3.connect(":memory:", isolation_level=None)
     connection.set_authorizer(lab_sql_authorizer)
     deadline = time.time() + LAB_SECONDS
-    connection.set_progress_handler(lambda: 1 if time.time() > deadline else 0, 20000)
+
+    def ended():
+        if stop is not None and stop.is_set():
+            return "stopped"
+        return "timeout" if time.time() > deadline else ""
+
+    connection.set_progress_handler(lambda: 1 if ended() else 0, 20000)
     try:
         for statement in split_sql(text):
             bare = strip_sql_comments(statement)
@@ -1078,12 +1088,14 @@ def sql_lab_test(text, test):
                 connection.execute(statement)
         rows = [[cell_text(cell) for cell in row] for row in connection.execute(test["query"]).fetchmany(200)]
     except sqlite3.Error as error:
-        return {"pass": False, "got": "", "note": "SQLite error: %s" % error}
+        why = ended() if "interrupted" in str(error) else ""
+        note = {"stopped": "Stopped.", "timeout": SQL_TOO_LONG % LAB_SECONDS}.get(why, "SQLite error: %s" % error)
+        return {"pass": False, "got": "", "note": note, "ended": why}
     finally:
         connection.close()
     expected = [[cell_text(cell) for cell in row] for row in test["rows"]]
     got = "\n".join(" | ".join("NULL" if c is None else str(c) for c in row) for row in rows)
-    return {"pass": rows == expected, "got": got, "note": ""}
+    return {"pass": rows == expected, "got": got, "note": "", "ended": ""}
 
 
 def check_lab(lab_id, stop=None):
@@ -1105,16 +1117,16 @@ def check_lab(lab_id, stop=None):
             ok = re.search(test["contains"], text, re.I | re.S) is not None
             result = {"pass": ok, "got": "", "note": "" if ok else test["hint"]}
         elif "query" in test:
-            result = sql_lab_test(text, test)
+            result = sql_lab_test(text, test, stop)
         else:
             if command is None:
                 command = lab_command(full)
             result = run_lab_test(command, os.path.dirname(full), test, stop)
-            ended = result.pop("ended", "")
-            if ended == "timeout":
-                skip = "Not run: the test before it ran too long."
-            elif ended == "stopped":
-                skip = "Not run: the check was stopped."
+        ended = result.pop("ended", "")
+        if ended == "timeout":
+            skip = "Not run: the test before it ran too long."
+        elif ended == "stopped":
+            skip = "Not run: the check was stopped."
         shown = {"name": test["name"]}
         if "stdout" in test:
             shown.update({"stdin": test["stdin"], "args": test["args"], "expected": test["stdout"]})

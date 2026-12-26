@@ -91,6 +91,30 @@ class LabCheck(unittest.TestCase):
             self.server.start_lab_job("../bad")
 
 
+    ENDLESS = "CREATE VIEW days AS WITH RECURSIVE d(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM d) SELECT n FROM d;"
+
+    def test_sql_that_never_ends(self):
+        self.server.LAB_SECONDS = 1
+        self.lab(self.ENDLESS, [{"name": n, "query": "SELECT count(*) FROM days", "rows": [[7]]} for n in ("one", "two", "three")], file="days.sql")
+        started = time.time()
+        first, *rest = self.server.check_lab("t-lab")["results"]
+        self.assertLess(time.time() - started, 3, "every test waited for its own timeout")
+        self.assertIn("Still running after 1 seconds", first["note"])
+        self.assertNotIn("ended", first)
+        for skipped in rest:
+            self.assertEqual((skipped["pass"], skipped["skipped"], skipped["expected"]), (False, True, "7"))
+
+    def test_stop_sql_that_never_ends(self):
+        self.lab(self.ENDLESS, [{"name": n, "query": "SELECT count(*) FROM days", "rows": [[7]]} for n in ("one", "two")], file="days.sql")
+        started = time.time()
+        job = self.server.get_lab_job(self.server.start_lab_job("t-lab"))
+        time.sleep(0.5)
+        job.stop.set()
+        answer = job.wait(8)
+        self.assertLess(time.time() - started, 5, "Stop did not end the statement")
+        self.assertTrue(answer["result"]["stopped"])
+        self.assertEqual(answer["result"]["results"][0]["note"], "Stopped.")
+
     def test_sql_lab_stays_in_memory(self):
         outside = os.path.join(self.top, "outside")
         os.makedirs(outside)
